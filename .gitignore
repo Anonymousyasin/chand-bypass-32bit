@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+chand_config.json
+ACCOUNTS.txt
+exports/
+state/
+profiles/
+*.cookies.json
+*.cookie.txt
+cd.log
+gd.log
