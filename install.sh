@@ -18,12 +18,13 @@ if ! command -v chromium-browser >/dev/null 2>&1; then
 fi
 
 echo "[*] fetching chand_bypass.py"
+rm -f "${TARGET}" 2>/dev/null || true
 if command -v curl >/dev/null 2>&1; then
     curl -fsSL "${REPO_RAW}/chand_bypass.py" -o "${TARGET}"
 else
     wget -q "${REPO_RAW}/chand_bypass.py" -O "${TARGET}"
 fi
-chmod +x "${TARGET}"
+chmod +x "${TARGET}" 2>/dev/null || true
 
 mkdir -p /sdcard/AUTO_CREATE_CHAND 2>/dev/null || true
 
