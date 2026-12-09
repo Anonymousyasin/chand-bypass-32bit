@@ -1030,7 +1030,7 @@ class WD:
         profile = profile or PROFILE_DIR
         cache = cache or CACHE_DIR
         if self.engine == "firefox":
-            args = []
+            args = ["-no-remote"]
             flag = firefox_headless_flag()
             if flag:
                 args.extend([flag, "--width=1100", "--height=900"])
@@ -1044,7 +1044,7 @@ class WD:
                             "args": args,
                             "prefs": {
                                 "permissions.default.image": 2,
-                                "dom.ipc.processCount": 2 if LOW_SPEC else 4,
+                                "dom.ipc.processCount": 1 if LOW_SPEC else 4,
                                 "browser.startup.page": 0,
                                 "browser.startup.homepage": "about:blank",
                                 "browser.shell.checkDefaultBrowser": False,
@@ -1057,6 +1057,7 @@ class WD:
                                 "geo.enabled": False,
                                 "network.prefetch-next": False,
                                 "network.dns.disablePrefetch": True,
+                                "network.dns.disableIPv6": True,
                                 "intl.accept_languages": "en-US, en",
                             },
                         },
@@ -1282,10 +1283,16 @@ class WD:
         except Exception:
             return ""
 
-    def execute(self, script):
+    def execute(self, script, args=None):
         return self._req(
             "POST", self._s("/execute/sync"),
-            {"script": script, "args": []}, timeout=20,
+            {"script": script, "args": args or []}, timeout=20,
+        ).get("value")
+
+    def execute_async(self, script, args=None, timeout=40):
+        return self._req(
+            "POST", self._s("/execute/async"),
+            {"script": script, "args": args or []}, timeout=timeout,
         ).get("value")
 
     def ready_state(self):
@@ -1459,12 +1466,108 @@ CODE_CONTINUE_XPATH = (
 )
 
 
-def select_combo(wd, label, index):
-    wd.click_visible(f'[aria-label="{label}"]', timeout=12)
-    time.sleep(0.55)
-    wd.press([HOME_KEY] + [DOWN] * index + [ENTER])
-    time.sleep(0.5)
-    return wd.text(f'[aria-label="{label}"]') or ""
+BULK_FILL_JS = r"""
+const payload = arguments[0] || {};
+const set = (sel, value) => {
+  const el = document.querySelector(sel);
+  if (!el) return false;
+  try { el.focus(); } catch (e) {}
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+  if (desc && desc.set) desc.set.call(el, value); else el.value = value;
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  try { el.dispatchEvent(new FocusEvent('blur', { bubbles: true })); } catch (e) {}
+  return el.value === value;
+};
+const results = {};
+for (const key of Object.keys(payload)) results[key] = set(payload[key][0], payload[key][1]);
+const email = document.querySelector('input[autocomplete="email"]');
+return { fields: results, email: email ? email.value : '' };
+"""
+
+COMBO_READ_JS = r"""
+const labels = ["Select day", "Select month", "Select year", "Gender"];
+return labels.map((label) => {
+  const el = document.querySelector('[aria-label="' + label + '"]');
+  if (!el) return '?';
+  const lines = (el.innerText || '').split('\n').map((s) => s.trim()).filter(Boolean);
+  return lines.length ? lines[lines.length - 1] : '?';
+}).join('/');
+"""
+
+
+PICK_OPTION_JS = r"""
+const want = (arguments[0] || '').trim();
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const opts = [...document.querySelectorAll('[role=option]')].filter(vis);
+const el = opts.find((o) => (o.innerText || '').trim() === want);
+if (!el) return false;
+el.click();
+return true;
+"""
+
+COMBO_FILL_JS = r"""
+const done = arguments[arguments.length - 1];
+const payload = arguments[0] || {};
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const fire = (el) => {
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    const C = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+    el.dispatchEvent(new C(type, { bubbles: true, cancelable: true, view: window, button: 0 }));
+  }
+};
+const pick = (label, want) => new Promise((resolve) => {
+  const t0 = Date.now();
+  let opened = false;
+  const attempt = () => {
+    const combo = document.querySelector('[aria-label="' + label + '"]');
+    if (!combo) {
+      if (Date.now() - t0 > 3000) return resolve(false);
+      return setTimeout(attempt, 100);
+    }
+    if (!opened) {
+      opened = true;
+      setTimeout(() => {
+        const fresh = document.querySelector('[aria-label="' + label + '"]');
+        if (fresh) fire(fresh);
+      }, 300);
+    }
+    const all = [...document.querySelectorAll('[role=option]')];
+    let el = all.filter(vis).find((o) => (o.innerText || '').trim() === String(want));
+    if (el) { fire(el); return resolve(true); }
+    if (Date.now() - t0 > 3000) return resolve(false);
+    setTimeout(attempt, 100);
+  };
+  setTimeout(attempt, 100);
+});
+(async () => {
+  const results = {};
+  results.day = await pick('Select day', payload.day);
+  results.month = await pick('Select month', payload.month);
+  results.year = await pick('Select year', payload.year);
+  results.gender = await pick('Gender', payload.gender);
+  done(results);
+})();
+"""
+
+SUBMIT_JS = r"""
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const btn = [...document.querySelectorAll('[role=button], button')].filter(vis)
+  .find((e) => (e.innerText || '').trim().toLowerCase() === 'submit');
+if (!btn) return false;
+btn.click();
+return true;
+"""
+
+
+def select_combo(wd, label, value):
+    wd.click(f'[aria-label="{label}"]', timeout=12)
+    time.sleep(0.3)
+    if not wd.execute(PICK_OPTION_JS, [str(value)]):
+        log(f"[!] option {value!r} not found for {label}")
+    time.sleep(0.2)
+    return ""
 
 
 def _combo_value(raw):
@@ -1472,19 +1575,40 @@ def _combo_value(raw):
     return lines[-1] if lines else "?"
 
 
+MONTHS = ["January", "February", "March", "April", "May", "June",
+          "July", "August", "September", "October", "November", "December"]
+
+
 def fill_form(wd, first, last, address, password, sex, dob):
-    wd.send_visible('input[autocomplete="given-name"]', first)
-    wd.send_visible('input[autocomplete="family-name"]', last)
-    wd.send_visible('input[autocomplete="email"]', address)
-    wd.send_visible('input[autocomplete="new-password"]', password)
-    year_index = max(0, time.localtime().tm_year - dob["year"])
-    gender_index = 0 if sex == "1" else 1
-    day = select_combo(wd, "Select day", max(0, dob["day"] - 1))
-    month = select_combo(wd, "Select month", max(0, dob["month"] - 1))
-    year = select_combo(wd, "Select year", year_index)
-    gender = select_combo(wd, "Gender", gender_index)
-    log(f"[*] dob {_combo_value(day)}/{_combo_value(month)}/{_combo_value(year)} gender {_combo_value(gender)}")
-    email_value = wd.attr('input[autocomplete="email"]', "value") or ""
+    filled = wd._req(
+        "POST", wd._s("/execute/sync"),
+        {"script": BULK_FILL_JS, "args": [{
+            "first": ['input[autocomplete="given-name"]', first],
+            "last": ['input[autocomplete="family-name"]', last],
+            "email": ['input[autocomplete="email"]', address],
+            "password": ['input[autocomplete="new-password"]', password],
+        }]},
+        timeout=25,
+    ).get("value") or {}
+    picked = wd.execute_async(COMBO_FILL_JS, [{
+        "day": str(dob["day"]),
+        "month": MONTHS[max(0, min(11, dob["month"] - 1))],
+        "year": str(dob["year"]),
+        "gender": "Female" if sex == "1" else "Male",
+    }]) or {}
+    for key, ok in picked.items():
+        if not ok:
+            log(f"[!] combo {key} did not pick, retrying one by one")
+            select_combo(wd, "Select day" if key == "day" else
+                         "Select month" if key == "month" else
+                         "Select year" if key == "year" else "Gender",
+                         str(dob["day"]) if key == "day" else
+                         MONTHS[max(0, min(11, dob["month"] - 1))] if key == "month" else
+                         str(dob["year"]) if key == "year" else
+                         ("Female" if sex == "1" else "Male"))
+    combo_text = wd.execute(COMBO_READ_JS) or ""
+    log(f"[*] dob {combo_text}")
+    email_value = filled.get("email") or ""
     if address not in email_value:
         raise RuntimeError("email field did not take")
     return True
@@ -1634,9 +1758,15 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
     uid = ""
     temp_profile = ""
     engine = choose_engine({"engine": engine})
+    t0 = time.time()
+
+    def phase(label):
+        log(f"[*] {label} {time.time() - t0:.1f}s")
+
     try:
         log(f"[*] engine {engine}")
         proc, base, handle = start_driver(engine)
+        phase("driver up")
         wd = WD(base, engine)
         temp_profile = os.path.join(CHROME_HOME, f"reg_{int(time.time())}_{random.randint(1000, 9999)}")
         temp_cache = os.path.join(temp_profile, "cache")
@@ -1659,13 +1789,10 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                 proc, base, handle = start_driver(engine)
             wd = WD(base, engine)
             wd.new_session(profile=temp_profile, cache=temp_cache)
-            try:
-                wd._req("DELETE", wd._s("/cookie"), timeout=10)
-            except Exception:
-                pass
             return wd
 
         fresh_browser()
+        phase("session ready")
         log("[*] cleared old facebook cookies")
         for attempt in range(1, 4):
             if not wd.alive():
@@ -1685,6 +1812,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
             try:
                 if wd.find('input[autocomplete="given-name"]', timeout=50):
                     form_ready = True
+                    phase("form ready")
                     break
             except Exception as exc:
                 log(f"[!] wait error: {str(exc)[:160]}")
@@ -1708,11 +1836,14 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         if not form_ready:
             raise RuntimeError("registration form never rendered")
         fill_form(wd, first, last, mailbox.email, password, sex, dob)
+        phase("form filled")
         log("[*] submitting form")
         try:
-            wd.click_visible(SUBMIT_XPATH, using="xpath", timeout=12)
+            if not wd.execute(SUBMIT_JS):
+                wd.click_visible(SUBMIT_XPATH, using="xpath", timeout=12)
         except Exception:
             pass
+        phase("submitted")
 
         fast = (confirm_mode or "landed") == "landed"
         confirm_seen = False
@@ -1720,22 +1851,25 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         tick = 0
         while time.time() < deadline:
             tick += 1
-            if tick % 10 == 0 and not wd.alive():
+            if tick % 20 == 0 and not wd.alive():
                 raise RuntimeError("browser session died after submit")
             cookies = wd.cookie_dict()
-            url = wd.url().lower()
-            body = read_body(wd)
-            if cookies.get("c_user") and "/reg" not in url and "/r.php" not in url:
-                uid = cookies["c_user"]
-                log(f"[+] uid {uid} landed")
-                return uid, "created", cookies
-            if page_error(body):
-                raise RuntimeError(f"signup rejected: {page_error(body)}")
-            if on_confirm_page(wd):
-                confirm_seen = True
-                if not fast:
-                    break
-            time.sleep(1)
+            if cookies.get("c_user"):
+                url = wd.url().lower()
+                if "/reg" not in url and "/r.php" not in url:
+                    uid = cookies["c_user"]
+                    phase(f"uid {uid} landed")
+                    return uid, "created", cookies
+            if tick % 4 == 0:
+                url = wd.url().lower()
+                body = read_body(wd)
+                if page_error(body):
+                    raise RuntimeError(f"signup rejected: {page_error(body)}")
+                if on_confirm_page(wd):
+                    confirm_seen = True
+                    if not fast:
+                        break
+            time.sleep(0.5)
 
         cookies = wd.cookie_dict()
         url = wd.url().lower()
