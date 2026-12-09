@@ -18,6 +18,7 @@ import string
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -1519,24 +1520,29 @@ const fire = (el) => {
 };
 const pick = (label, want) => new Promise((resolve) => {
   const t0 = Date.now();
-  let opened = false;
+  let openedAt = 0;
+  let opens = 0;
   const attempt = () => {
     const combo = document.querySelector('[aria-label="' + label + '"]');
     if (!combo) {
       if (Date.now() - t0 > 3000) return resolve(false);
       return setTimeout(attempt, 100);
     }
-    if (!opened) {
-      opened = true;
-      setTimeout(() => {
-        const fresh = document.querySelector('[aria-label="' + label + '"]');
-        if (fresh) fire(fresh);
-      }, 300);
+    const nvis = [...document.querySelectorAll('[role=option]')].filter(vis).length;
+    const expanded = combo.getAttribute('aria-expanded') === 'true';
+    if (!openedAt || (!expanded && nvis === 0 && Date.now() - openedAt > 700 && opens < 3)) {
+      openedAt = Date.now();
+      opens += 1;
+      fire(document.querySelector('[aria-label="' + label + '"]') || combo);
     }
     const all = [...document.querySelectorAll('[role=option]')];
     let el = all.filter(vis).find((o) => (o.innerText || '').trim() === String(want));
     if (el) { fire(el); return resolve(true); }
-    if (Date.now() - t0 > 3000) return resolve(false);
+    if (Date.now() - t0 > 3500) {
+      const leftover = document.querySelector('[aria-label="' + label + '"]');
+      if (leftover) fire(leftover);
+      return resolve(false);
+    }
     setTimeout(attempt, 100);
   };
   setTimeout(attempt, 100);
@@ -2042,6 +2048,44 @@ def make_mailbox(kind, imap_user, imap_pass, imap_host):
     return None
 
 
+def start_mailbox(kind, imap_user="", imap_pass="", imap_host="imap.gmail.com"):
+    box = {}
+
+    def work():
+        try:
+            box["mailbox"] = make_mailbox(kind, imap_user, imap_pass, imap_host)
+        except Exception as exc:
+            box["error"] = exc
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return PendingMailbox(thread, box)
+
+
+class PendingMailbox:
+    """Lazy mailbox: inbox creation runs in the background while the browser boots."""
+
+    def __init__(self, thread, box):
+        self._thread = thread
+        self._box = box
+        self._mailbox = None
+
+    def resolve(self, timeout=120):
+        if self._mailbox is not None:
+            return self._mailbox
+        self._thread.join(timeout)
+        if self._box.get("error"):
+            raise self._box["error"]
+        self._mailbox = self._box.get("mailbox")
+        return self._mailbox
+
+    def __getattr__(self, name):
+        mailbox = self.resolve()
+        if mailbox is None:
+            raise RuntimeError("no inbox provider answered")
+        return getattr(mailbox, name)
+
+
 def accounts_path():
     return os.path.join(FOLDER_PATH, "ACCOUNTS.txt")
 
@@ -2138,20 +2182,13 @@ def quick_create(cfg, target, shared_password=""):
         print(f"  {paint(f'[{made + 1}/{target}]', Palette.MUTED)} attempt {attempts}/{cap}")
         mailbox = None
         try:
-            mailbox = make_mailbox(
+            mailbox = start_mailbox(
                 cfg.get("mail", "mailtm"),
                 os.environ.get("CHAND_IMAP_USER", ""),
                 os.environ.get("CHAND_IMAP_PASS", ""),
                 os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"),
             )
-            if mailbox is None:
-                print(f"  {paint('no inbox provider answered', Palette.CLAY)}")
-                misses += 1
-                wait = min(45, 8 * misses)
-                print(f"  {paint('backoff', Palette.MUTED)} {wait}s")
-                time.sleep(wait)
-                continue
-            print(field("inbox", mailbox.email))
+            print(field("inbox", "creating in background ..."))
             first, last, sex, dob = pick_identity()
             password = shared_password or random_password()
             print(field("name", f"{first} {last}"))
