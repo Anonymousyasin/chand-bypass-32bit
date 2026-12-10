@@ -18,3 +18,4 @@ apk/local.properties
 apk/app/src/main/python/chand_bypass.py
 *.apk
 *.keystore
+dist-dl/

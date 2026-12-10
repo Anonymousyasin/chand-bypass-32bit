@@ -2431,7 +2431,7 @@ def auto_create(cfg):
     print()
     print(section("quick create", "temp inbox · sequential · records on"))
     print(rule())
-    target = ask_int("how many accounts", int(cfg.get("count", 1)), 1, 100)
+    target = ask_int("how many accounts", int(cfg.get("count", 1)), 1, 10000)
     cfg["count"] = target
     save_config(cfg)
     shared_password = ask("password for all (blank = random each)")
@@ -2722,7 +2722,7 @@ def settings(cfg):
         elif pick == "2":
             cfg["otp_timeout"] = ask_int("otp timeout seconds", int(cfg.get("otp_timeout", 240)), 30, 900)
         elif pick == "3":
-            cfg["count"] = ask_int("default count", int(cfg.get("count", 1)), 1, 100)
+            cfg["count"] = ask_int("default count", int(cfg.get("count", 1)), 1, 10000)
         elif pick == "4":
             if cfg.get("show"):
                 cfg["show"] = False

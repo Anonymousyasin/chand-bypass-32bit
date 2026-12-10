@@ -76,7 +76,7 @@ public class MainActivity extends Activity {
         xlsxLine = findViewById(R.id.xlsx_line);
         engineView = findViewById(R.id.engine_view);
 
-        countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
+        countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
         countField.setInputType(InputType.TYPE_CLASS_NUMBER);
 
         startButton.setOnClickListener(v -> beginRun());
@@ -171,8 +171,8 @@ public class MainActivity extends Activity {
         if (value < 1) {
             value = 1;
         }
-        if (value > 50) {
-            value = 50;
+        if (value > 10000) {
+            value = 10000;
         }
         countField.setText(String.valueOf(value));
         return value;
