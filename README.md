@@ -1,5 +1,7 @@
 # chand bypass - 32-bit (Termux / armv7)
 
+[![Android APK](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml/badge.svg)](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml)
+
 Standalone Facebook / Meta account creator for 32-bit Termux devices. Stdlib-only Python tool with a full terminal menu, mail.tm inboxes and a single xlsx workbook output (`uid | pass | 2fa key | cookie`). Nothing else is stored.
 
 Built for armv7l / armv8l / i686 (low-RAM phones), where Chromium's renderer traps on Meta's JavaScript. On those devices chand drives **Firefox + geckodriver** automatically; Chromium stays available as an engine option.
