@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">chand 32bit</string>
+    <string name="eyebrow">ARMV7 / TERMUX</string>
+    <string name="title">chand bypass</string>
+    <string name="subtitle">Facebook account creator for 32-bit phones. The APK ships the tool, installs the engines in Termux, and starts runs without typing a command.</string>
+    <string name="last_action">LAST ACTION</string>
+    <string name="setup">Set up Termux</string>
+    <string name="count_label">ACCOUNTS</string>
+    <string name="run">Run</string>
+    <string name="check">Check setup</string>
+    <string name="stop">Stop</string>
+    <string name="output_label">OUTPUT</string>
+    <string name="open_folder">Open AUTO_CREATE_CHAND folder</string>
+    <string name="open_workbook">Open accounts.xlsx</string>
+    <string name="source">Source and docs on GitHub</string>
+    <string name="footnote">Requires Termux from F-Droid with allow-external-apps=true. Accounts land in /sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx only.</string>
+</resources>

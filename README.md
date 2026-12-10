@@ -12,6 +12,44 @@ Built for armv7l / armv8l / i686 (low-RAM phones), where Chromium's renderer tra
 - Chromium + chromedriver (optional, 64-bit / desktop engine)
 - Internet connection, and a mail.tm inbox (created automatically)
 
+## APK (recommended)
+
+The APK is a one-screen bootstrapper: it carries this exact `chand_bypass.py` inside, installs Python + Firefox + geckodriver into Termux for you, and launches runs through Termux's `RUN_COMMAND` interface. No root, no manual copying.
+
+Download: [latest release](https://github.com/Anonymousyasin/chand-bypass-32bit/releases/latest)
+
+1. Install **Termux from F-Droid** (the Play Store build is dead) and open it once.
+2. Allow commands from other apps:
+
+```bash
+echo 'allow-external-apps=true' >> ~/.termux/termux.properties
+termux-reload-settings
+```
+
+3. Close Termux completely (swipe it out of recents), then install `chand-bypass-32bit-*.apk`.
+4. Open **chand 32bit** and tap **Set up Termux**. The first setup downloads roughly 200 MB of packages into Termux; keep the Termux window open until it prints `setup complete`.
+5. Set the account count and tap **Run**. Progress and the live card render in the Termux session.
+6. Results are appended to `/sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx`. The app's Output links open that folder and the workbook directly.
+
+The APK never stores account data itself. Everything still lives in Termux and the single xlsx workbook.
+
+### Building the APK
+
+GitHub Actions builds every push that touches the tool or `apk/`:
+
+- workflow: `.github/workflows/android.yml`
+- output: `chand-bypass-32bit-<version>.apk` artifact
+- tags `v*` also publish a GitHub release with the APK attached
+
+Manual local build (Java 17 + Android SDK 34):
+
+```bash
+gradle -p apk assembleRelease -PversionName=1.0.0 -PversionCode=1
+```
+
+The Gradle task copies the repository-root `chand_bypass.py` into the APK assets on every build, so the APK can never ship a stale payload.
+
+
 ## One line installation (Termux)
 
 ```bash
