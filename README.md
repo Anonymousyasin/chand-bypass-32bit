@@ -20,7 +20,7 @@ Download the latest APK from [Releases](https://github.com/Anonymousyasin/chand-
 What is inside:
 
 - **Chaquopy 17.2** - CPython 3.11 for `arm64-v8a` and `armeabi-v7a`, with the standard library and CA certificates.
-- **GeckoView 162** - Mozilla's Firefox engine embedded in the app. No geckodriver process, no localhost WebDriver server, no Termux.
+- **GeckoView 153** - Mozilla's Firefox engine embedded in the app. No geckodriver process, no localhost WebDriver server, no Termux.
 - A bundled WebExtension (`nativeMessaging`) bridges Java and page JavaScript. It also blocks images, fonts and media to speed up the registration form.
 - Desktop user-agent and viewport mode, because Meta's React form and its selectors only exist in the desktop layout.
 
