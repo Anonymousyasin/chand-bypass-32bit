@@ -71,7 +71,8 @@ chaquopy {
 }
 
 dependencies {
-    implementation "org.mozilla.geckoview:geckoview:162.0.20261204170453"
+    // Last GeckoView line built against compileSdk 36; 155+ require SDK 37 / AGP 9.
+    implementation "org.mozilla.geckoview:geckoview:153.0.20260810162159"
 }
 
 // The Python tool at the repository root is the single source of truth.
