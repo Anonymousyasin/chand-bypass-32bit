@@ -2,10 +2,9 @@ package com.chand.bypass32;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -14,183 +13,151 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
 
-public class MainActivity extends Activity implements ResultReceiver.TermuxResultListener {
+import org.json.JSONObject;
+import org.mozilla.geckoview.GeckoView;
 
-    private static final String TERMUX_PACKAGE = "com.termux";
-    private static final String RUN_COMMAND_SERVICE = "com.termux.app.RunCommandService";
-    private static final String ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND";
-    private static final String TERMUX_PERMISSION = "com.termux.permission.RUN_COMMAND";
+public class MainActivity extends Activity {
 
-    private static final String EXTRA_COMMAND_PATH = "com.termux.RUN_COMMAND_PATH";
-    private static final String EXTRA_ARGUMENTS = "com.termux.RUN_COMMAND_ARGUMENTS";
-    private static final String EXTRA_WORKDIR = "com.termux.RUN_COMMAND_WORKDIR";
-    private static final String EXTRA_BACKGROUND = "com.termux.RUN_COMMAND_BACKGROUND";
-    private static final String EXTRA_SESSION_ACTION = "com.termux.RUN_COMMAND_SESSION_ACTION";
-    private static final String EXTRA_SESSION_NAME = "com.termux.RUN_COMMAND_SESSION_NAME";
-    private static final String EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT";
-
-    private static final String TERMUX_HOME = "/data/data/com.termux/files/home";
-    private static final String TERMUX_BASH = "/data/data/com.termux/files/usr/bin/bash";
-    private static final String ALLOW_EXTERNAL_COMMAND =
-            "echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings";
-
-    private static final int REQUEST_RUN_COMMAND_PERMISSION = 1001;
+    private static final int REQUEST_WRITE_STORAGE = 4101;
 
     private TextView statusLine;
-    private TextView payloadLine;
+    private TextView storageLine;
+    private TextView logView;
+    private ScrollView logScroll;
     private EditText countField;
-    private String payloadBase64;
-    private Runnable pendingAction;
-    private int pendingIntentCode = 4000;
+    private EditText passwordField;
+    private Button startButton;
+    private Button stopButton;
+    private Button storageButton;
+    private View detailCard;
+    private TextView uidLine;
+    private TextView urlLine;
+    private TextView passLine;
+    private TextView twofaLine;
+    private TextView codeLine;
+    private TextView cookieLine;
+    private TextView xlsxLine;
+    private GeckoView engineView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        AppBridge.init(getApplicationContext());
         statusLine = findViewById(R.id.status_line);
-        payloadLine = findViewById(R.id.payload_line);
+        storageLine = findViewById(R.id.storage_line);
+        logView = findViewById(R.id.log_view);
+        logScroll = findViewById(R.id.log_scroll);
         countField = findViewById(R.id.count_field);
+        passwordField = findViewById(R.id.password_field);
+        startButton = findViewById(R.id.btn_run);
+        stopButton = findViewById(R.id.btn_stop);
+        storageButton = findViewById(R.id.btn_storage);
+        detailCard = findViewById(R.id.detail_card);
+        uidLine = findViewById(R.id.uid_line);
+        urlLine = findViewById(R.id.url_line);
+        passLine = findViewById(R.id.pass_line);
+        twofaLine = findViewById(R.id.twofa_line);
+        codeLine = findViewById(R.id.code_line);
+        cookieLine = findViewById(R.id.cookie_line);
+        xlsxLine = findViewById(R.id.xlsx_line);
+        engineView = findViewById(R.id.engine_view);
 
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
         countField.setInputType(InputType.TYPE_CLASS_NUMBER);
 
-        payloadBase64 = readAssetBase64("chand_bypass.py");
-        if (payloadBase64 == null) {
-            payloadLine.setText("payload missing from apk");
-            statusLine.setText("Rebuild the APK: asset chand_bypass.py was not packaged.");
-        } else {
-            payloadLine.setText("embedded payload  " + (payloadBase64.length() * 3 / 4 / 1024) + " KB");
-        }
+        startButton.setOnClickListener(v -> beginRun());
+        stopButton.setOnClickListener(v -> {
+            AppBridge.requestStop();
+            stopButton.setEnabled(false);
+            stopButton.setText("Stopping");
+        });
+        storageButton.setOnClickListener(v -> requestStorageAccess());
+        findViewById(R.id.btn_folder).setOnClickListener(v ->
+                copyToClipboard("chand folder", AppBridge.storageRoot()));
+        findViewById(R.id.btn_workbook).setOnClickListener(v ->
+                copyToClipboard("accounts.xlsx", AppBridge.workbookPath()));
+        findViewById(R.id.btn_github).setOnClickListener(v ->
+                openUrl("https://github.com/Anonymousyasin/chand-bypass-32bit"));
 
-        ResultReceiver.listener = this;
-
-        findViewById(R.id.btn_setup).setOnClickListener(v -> withTermuxPermission(this::confirmSetup));
-        findViewById(R.id.btn_run).setOnClickListener(v -> withTermuxPermission(this::runTool));
-        findViewById(R.id.btn_check).setOnClickListener(v -> withTermuxPermission(this::checkSetup));
-        findViewById(R.id.btn_stop).setOnClickListener(v -> withTermuxPermission(this::stopTool));
-        findViewById(R.id.btn_exports).setOnClickListener(v -> withTermuxPermission(this::openExportsFolder));
-        findViewById(R.id.btn_workbook).setOnClickListener(v -> withTermuxPermission(this::openWorkbook));
-        findViewById(R.id.btn_github).setOnClickListener(v -> openUrl("https://github.com/Anonymousyasin/chand-bypass-32bit"));
-
-        refreshTermuxState();
+        setStatus("Starting the embedded engine ...");
+        AppBridge.attach(this);
+        ChandBrowser.attach(this, engineView);
+        updateStorageUi();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        ResultReceiver.listener = this;
-        refreshTermuxState();
+        AppBridge.init(getApplicationContext());
+        AppBridge.attach(this);
+        updateStorageUi();
     }
 
     @Override
     protected void onDestroy() {
-        if (ResultReceiver.listener == this) {
-            ResultReceiver.listener = null;
-        }
+        AppBridge.detach(this);
         super.onDestroy();
     }
 
-    private void refreshTermuxState() {
-        if (!isTermuxInstalled()) {
-            statusLine.setText("Termux is not installed. Setup needs Termux from F-Droid.");
-            return;
-        }
-        if (hasTermuxPermission()) {
-            statusLine.setText("Termux ready. Run setup once, then start creating.");
+    private void updateStorageUi() {
+        boolean external = AppBridge.externalStorageGranted();
+        if (external) {
+            storageLine.setText(getString(R.string.storage_external)
+                    + "\n" + AppBridge.workbookPath());
+            storageButton.setVisibility(View.GONE);
         } else {
-            statusLine.setText("Termux found. Tap setup and allow the Termux command permission.");
+            storageLine.setText(getString(R.string.storage_private)
+                    + "\n\n" + AppBridge.workbookPath());
+            storageButton.setVisibility(View.VISIBLE);
         }
     }
 
-    private boolean isTermuxInstalled() {
-        try {
-            getPackageManager().getPackageInfo(TERMUX_PACKAGE, 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
-        }
-    }
-
-    private boolean hasTermuxPermission() {
-        return checkSelfPermission(TERMUX_PERMISSION) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private void withTermuxPermission(Runnable action) {
-        if (!isTermuxInstalled()) {
-            showTermuxDialog();
+    private void requestStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+                return;
+            } catch (Exception ignored) {
+            }
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                return;
+            } catch (Exception ignored) {
+            }
+            toast("Open Settings > Apps > chand standalone > Permissions");
             return;
         }
-        if (hasTermuxPermission()) {
-            action.run();
-            return;
-        }
-        pendingAction = action;
-        statusLine.setText("Waiting for the Termux command permission.");
-        requestPermissions(new String[]{TERMUX_PERMISSION}, REQUEST_RUN_COMMAND_PERMISSION);
+        requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                REQUEST_WRITE_STORAGE);
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQUEST_RUN_COMMAND_PERMISSION) return;
-        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        if (granted) {
-            Runnable action = pendingAction;
-            pendingAction = null;
-            refreshTermuxState();
-            if (action != null) action.run();
-        } else {
-            pendingAction = null;
-            showPermissionDeniedDialog();
-        }
-    }
-
-    private void confirmSetup() {
-        new AlertDialog.Builder(this)
-                .setTitle("Set up Termux")
-                .setMessage("This installs python, firefox and geckodriver in Termux, copies the embedded tool to ~/chand_bypass.py, and asks Termux for storage access.\n\nFirst run downloads roughly 200 MB. Keep the Termux window open until it finishes.")
-                .setPositiveButton("Start setup", (d, w) -> runSetup())
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void runSetup() {
-        if (payloadBase64 == null) {
-            toast("Payload missing from APK");
+        if (requestCode != REQUEST_WRITE_STORAGE) {
             return;
         }
-        String command = "set -e\n"
-                + "echo \"[chand] updating package index\"\n"
-                + "pkg update -y >/dev/null 2>&1 || true\n"
-                + "echo \"[chand] installing python firefox geckodriver\"\n"
-                + "pkg install -y python firefox geckodriver\n"
-                + "echo \"[chand] writing ~/chand_bypass.py\"\n"
-                + "mkdir -p \"$HOME\"\n"
-                + "printf '%s' '" + payloadBase64 + "' | base64 -d > \"$HOME/chand_bypass.py\"\n"
-                + "chmod +x \"$HOME/chand_bypass.py\"\n"
-                + "if command -v termux-setup-storage >/dev/null 2>&1; then termux-setup-storage || true; fi\n"
-                + "mkdir -p /sdcard/AUTO_CREATE_CHAND 2>/dev/null || true\n"
-                + "echo \"[chand] setup complete: $(wc -c < \"$HOME/chand_bypass.py\") bytes\"\n"
-                + "echo \"[chand] press RUN in the app, or: cd $HOME && python chand_bypass.py\"\n";
-        if (sendToTermux(command, false, "chand-setup")) {
-            statusLine.setText("Setup running in Termux. Watch that window.");
-        }
-    }
-
-    private void runTool() {
-        int count = readCount();
-        String command = "cd \"$HOME\" && python chand_bypass.py -n " + count;
-        if (sendToTermux(command, false, "chand-run")) {
-            statusLine.setText("Started " + count + " account" + (count == 1 ? "" : "s") + " in Termux.");
-        }
+        boolean granted = grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        updateStorageUi();
+        toast(granted ? "Storage granted" : "Storage not granted; using app-private folder");
     }
 
     private int readCount() {
@@ -198,157 +165,157 @@ public class MainActivity extends Activity implements ResultReceiver.TermuxResul
         int value;
         try {
             value = Integer.parseInt(raw);
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException error) {
             value = 1;
         }
-        if (value < 1) value = 1;
-        if (value > 20) value = 20;
+        if (value < 1) {
+            value = 1;
+        }
+        if (value > 50) {
+            value = 50;
+        }
         countField.setText(String.valueOf(value));
         return value;
     }
 
-    private void checkSetup() {
-        String command = "echo \"[chand] python: $(python --version 2>&1)\"\n"
-                + "echo \"[chand] firefox: $(firefox --version 2>&1 | head -1)\"\n"
-                + "echo \"[chand] geckodriver: $(geckodriver --version 2>&1 | head -1)\"\n"
-                + "ls -l \"$HOME/chand_bypass.py\" 2>/dev/null || echo \"[chand] script not installed - run setup\"\n";
-        if (sendToTermux(command, false, "chand-check")) {
-            statusLine.setText("Checking installed engines in Termux.");
+    private void beginRun() {
+        if (AppBridge.isRunning()) {
+            toast("A run is already active");
+            return;
+        }
+        final int count = readCount();
+        final String password = passwordField.getText().toString().trim();
+        AppBridge.clearStop();
+        AppBridge.setRunning(true);
+        AppBridge.clearLog();
+        logView.setText("");
+        detailCard.setVisibility(View.GONE);
+        startButton.setEnabled(false);
+        stopButton.setEnabled(true);
+        stopButton.setText(getString(R.string.stop));
+        setStatus("Starting Python and opening the registration page ...");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        new Thread(() -> {
+            try {
+                ensurePython(getApplicationContext());
+                Python.getInstance()
+                        .getModule("chand_android")
+                        .callAttr("run", count, password);
+            } catch (Throwable error) {
+                String trace = Log.getStackTraceString(error);
+                AppBridge.log("\n[!] java: " + trace + "\n");
+                String message = String.valueOf(error);
+                AppBridge.finished("{\"error\":" + JSONObject.quote(message) + "}");
+            }
+        }, "chand-python").start();
+    }
+
+    private static synchronized void ensurePython(Context context) {
+        if (!Python.isStarted()) {
+            Python.start(new AndroidPlatform(context.getApplicationContext()));
         }
     }
 
-    private void stopTool() {
-        String command = "pkill -f chand_bypass.py 2>/dev/null; pkill -f geckodriver 2>/dev/null; echo \"[chand] stopped\"\n";
-        if (sendToTermux(command, true, "chand-stop")) {
-            statusLine.setText("Stop signal sent.");
-        }
+    public void syncFromBridge(String log, boolean running, boolean stopping) {
+        logView.setText(log == null ? "" : log);
+        scrollLogToBottom();
+        startButton.setEnabled(!running);
+        stopButton.setEnabled(running && !stopping);
+        stopButton.setText(stopping ? "Stopping" : getString(R.string.stop));
     }
 
-    private void openExportsFolder() {
-        sendToTermux("termux-open /sdcard/AUTO_CREATE_CHAND 2>/dev/null || echo \"[chand] folder not created yet\"\n",
-                true, "chand-open");
+    public void appendLog(String text) {
+        if (text == null) {
+            return;
+        }
+        logView.setText(text);
+        scrollLogToBottom();
     }
 
-    private void openWorkbook() {
-        sendToTermux("termux-open /sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx 2>/dev/null || echo \"[chand] no workbook yet\"\n",
-                true, "chand-open");
+    private void scrollLogToBottom() {
+        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
     }
 
-    private boolean sendToTermux(String command, boolean background, String sessionName) {
-        if (!hasTermuxPermission()) {
-            showPermissionDeniedDialog();
-            return false;
-        }
-        Intent resultIntent = new Intent(this, ResultReceiver.class);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            flags |= PendingIntent.FLAG_MUTABLE;
-        }
-        PendingIntent resultPendingIntent = PendingIntent.getBroadcast(
-                this, pendingIntentCode++, resultIntent, flags);
+    public void setStatus(String text) {
+        statusLine.setText(text == null ? "" : text);
+    }
 
-        Intent intent = new Intent();
-        intent.setComponent(new ComponentName(TERMUX_PACKAGE, RUN_COMMAND_SERVICE));
-        intent.setAction(ACTION_RUN_COMMAND);
-        intent.putExtra(EXTRA_COMMAND_PATH, TERMUX_BASH);
-        intent.putExtra(EXTRA_ARGUMENTS, new String[]{"-c", command});
-        intent.putExtra(EXTRA_WORKDIR, TERMUX_HOME);
-        intent.putExtra(EXTRA_BACKGROUND, background);
-        intent.putExtra(EXTRA_SESSION_ACTION, "0");
-        intent.putExtra(EXTRA_SESSION_NAME, sessionName);
-        intent.putExtra(EXTRA_PENDING_INTENT, resultPendingIntent);
-        try {
-            startService(intent);
-            return true;
-        } catch (SecurityException e) {
-            showExternalAppsDialog();
-        } catch (Exception e) {
-            statusLine.setText("Termux rejected the command: " + e.getClass().getSimpleName());
-            showExternalAppsDialog();
+    public void showRecord(String json) {
+        JSONObject record = AppBridge.parse(json);
+        if (record == null) {
+            return;
         }
-        return false;
+        String uid = record.optString("uid", "");
+        if (uid.isEmpty()) {
+            return;
+        }
+        String url = record.optString("url", "https://www.facebook.com/profile.php?id=" + uid);
+        uidLine.setText(uid);
+        urlLine.setText(url);
+        passLine.setText(record.optString("fb pass", ""));
+        twofaLine.setText(record.optString("2fa key", "not enrolled"));
+        codeLine.setText(record.optString("2fa code", ""));
+        cookieLine.setText(record.optString("cookie", ""));
+        xlsxLine.setText(record.optString("xlsx", AppBridge.workbookPath()));
+        detailCard.setVisibility(View.VISIBLE);
+    }
+
+    public void finishRun(String json) {
+        startButton.setEnabled(true);
+        stopButton.setEnabled(false);
+        stopButton.setText(getString(R.string.stop));
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        JSONObject result = AppBridge.parse(json);
+        if (result == null) {
+            setStatus("Run finished");
+            return;
+        }
+        if (result.has("error")) {
+            setStatus("Run failed: " + result.optString("error", "unknown error"));
+            return;
+        }
+        int made = result.optInt("made", 0);
+        int target = result.optInt("target", made);
+        int seconds = result.optInt("seconds", 0);
+        int attempts = result.optInt("attempts", 0);
+        setStatus("Done: " + made + "/" + target + " accounts in " + seconds + "s ("
+                + attempts + " attempt" + (attempts == 1 ? "" : "s") + ")");
     }
 
     @Override
-    public void onTermuxResult(String errmsg) {
-        if (errmsg != null && !errmsg.isEmpty()) {
-            if (errmsg.contains("allow-external-apps")) {
-                statusLine.setText("Termux blocked the command: allow-external-apps is off.");
-                showExternalAppsDialog();
-            } else {
-                statusLine.setText("Termux error: " + errmsg);
-            }
-        } else {
-            statusLine.setText("Termux finished the last command. Check the session output.");
+    public void onBackPressed() {
+        if (!AppBridge.isRunning()) {
+            super.onBackPressed();
+            return;
         }
-    }
-
-    private void showTermuxDialog() {
         new AlertDialog.Builder(this)
-                .setTitle("Termux required")
-                .setMessage("This app is the installer and launcher for the chand 32-bit tool. It drives Termux, which supplies Python, Firefox and geckodriver.\n\nInstall Termux from F-Droid (not the Play Store build), open it once, then come back.")
-                .setPositiveButton("Get Termux", (d, w) -> openUrl("https://f-droid.org/packages/com.termux/"))
-                .setNegativeButton("Close", null)
-                .show();
-    }
-
-    private void showPermissionDeniedDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("Termux permission needed")
-                .setMessage("Android did not grant the Termux command permission. Without it this app cannot start anything inside Termux.\n\nOpen the app settings and allow the Termux permission, then try again.")
-                .setPositiveButton("App settings", (d, w) -> {
-                    Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:" + getPackageName()));
-                    try {
-                        startActivity(intent);
-                    } catch (Exception e) {
-                        toast("Open app settings manually");
-                    }
+                .setTitle("Run in progress")
+                .setMessage("An account is being created. Stop after the current attempt and exit?")
+                .setPositiveButton("Stop and exit", (dialog, which) -> {
+                    AppBridge.requestStop();
+                    finish();
                 })
-                .setNegativeButton("Close", null)
+                .setNegativeButton("Keep running", null)
                 .show();
     }
 
-    private void showExternalAppsDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("Allow external commands")
-                .setMessage("Termux is blocking commands from other apps.\n\nRun this in Termux:\n\n" + ALLOW_EXTERNAL_COMMAND
-                        + "\n\nThen fully close Termux (swipe it away), reopen it, and try again.")
-                .setPositiveButton("Copy command", (d, w) -> copyToClipboard(ALLOW_EXTERNAL_COMMAND))
-                .setNeutralButton("Open Termux", (d, w) -> {
-                    Intent launch = getPackageManager().getLaunchIntentForPackage(TERMUX_PACKAGE);
-                    if (launch != null) startActivity(launch);
-                })
-                .setNegativeButton("Close", null)
-                .show();
-    }
-
-    private void copyToClipboard(String text) {
-        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        if (clipboard != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("termux", text));
-            toast("Command copied");
-        }
-    }
-
-    private String readAssetBase64(String name) {
-        try (InputStream in = getAssets().open(name);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
+    private void copyToClipboard(String label, String text) {
+        try {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(label, text));
+                toast("Copied: " + text);
             }
-            return android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP);
-        } catch (Exception e) {
-            return null;
+        } catch (Exception error) {
+            toast("Could not copy");
         }
     }
 
     private void openUrl(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (Exception e) {
+        } catch (Exception error) {
             toast("No browser available");
         }
     }

@@ -1,138 +1,128 @@
-# chand bypass - 32-bit (Termux / armv7)
+# chand - standalone Facebook account creator
 
 [![Android APK](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml/badge.svg)](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml)
 
-Standalone Facebook / Meta account creator for 32-bit Termux devices. Stdlib-only Python tool with a full terminal menu, mail.tm inboxes and a single xlsx workbook output (`uid | pass | 2fa key | cookie`). Nothing else is stored.
+A Facebook / Meta account creator for 32-bit Android phones. Python, Firefox and the driver are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. The original Termux workflow is still in the same repository and still works.
 
-Built for armv7l / armv8l / i686 (low-RAM phones), where Chromium's renderer traps on Meta's JavaScript. On those devices chand drives **Firefox + geckodriver** automatically; Chromium stays available as an engine option.
+Both modes use the same `chand_bypass.py`, mail.tm inboxes and one output artifact:
 
-## Requirements
-
-- Android phone with [Termux](https://github.com/termux/termux-app) (F-Droid build)
-- Python 3.10+
-- Firefox + geckodriver (32-bit engine)
-- Chromium + chromedriver (optional, 64-bit / desktop engine)
-- Internet connection, and a mail.tm inbox (created automatically)
-
-## APK (recommended)
-
-The APK is a one-screen bootstrapper: it carries this exact `chand_bypass.py` inside, installs Python + Firefox + geckodriver into Termux for you, and launches runs through Termux's `RUN_COMMAND` interface. No root, no manual copying.
-
-Download: [latest release](https://github.com/Anonymousyasin/chand-bypass-32bit/releases/latest)
-
-1. Install **Termux from F-Droid** (the Play Store build is dead) and open it once.
-2. Allow commands from other apps:
-
-```bash
-echo 'allow-external-apps=true' >> ~/.termux/termux.properties
-termux-reload-settings
+```
+/sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx
+uid | pass | 2fa key | full cookie
 ```
 
-3. Close Termux completely (swipe it out of recents), then install `chand-bypass-32bit-*.apk`.
-4. Open **chand 32bit** and tap **Set up Termux**. The first setup downloads roughly 200 MB of packages into Termux; keep the Termux window open until it prints `setup complete`.
-5. Set the account count and tap **Run**. Progress and the live card render in the Termux session.
-6. Results are appended to `/sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx`. The app's Output links open that folder and the workbook directly.
+Nothing else is written to `AUTO_CREATE_CHAND`. The on-screen card (uid, profile URL, password, 2FA key, current 2FA code, cookie) is display-only.
 
-The APK never stores account data itself. Everything still lives in Termux and the single xlsx workbook.
+## Standalone APK (recommended)
 
-### Building the APK
+Download the latest APK from [Releases](https://github.com/Anonymousyasin/chand-bypass-32bit/releases/latest), or build it yourself with GitHub Actions.
 
-GitHub Actions builds every push that touches the tool or `apk/`:
+What is inside:
+
+- **Chaquopy 17.2** - CPython 3.11 for `arm64-v8a` and `armeabi-v7a`, with the standard library and CA certificates.
+- **GeckoView 162** - Mozilla's Firefox engine embedded in the app. No geckodriver process, no localhost WebDriver server, no Termux.
+- A bundled WebExtension (`nativeMessaging`) bridges Java and page JavaScript. It also blocks images, fonts and media to speed up the registration form.
+- Desktop user-agent and viewport mode, because Meta's React form and its selectors only exist in the desktop layout.
+
+### Install and run
+
+1. Download `chand-standalone-*.apk` and install it (allow install from unknown sources).
+2. Open **chand standalone**.
+3. Tap **Grant storage access** and allow **All files access**. This lets the app write `/sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx`. If you skip this, the app still runs and writes to its private folder; the exact path is shown in the app.
+4. Set the account count and an optional shared password (blank = random password per account).
+5. Tap **Create accounts**.
+
+The first engine start takes a few seconds. The APK creates one mail.tm inbox per attempt and saves each account immediately. `2FA key` is generated for every account and stored in the workbook; the current code is shown on the card.
+
+The APK is signed with the CI debug key so it can be sideloaded. If Android refuses to update an older build, uninstall the previous version first.
+
+### Standalone behaviour
+
+| item | value |
+|---|---|
+| mail provider | mail.tm only |
+| confirmation | `landed` (session accepted as soon as `c_user` appears off `/reg`) |
+| workbook | `exports/accounts.xlsx`, four columns |
+| 2FA | TOTP secret generated per account and saved in column 3 |
+| browser | embedded GeckoView, desktop UA |
+| crash recovery | content-process crashes recreate the GeckoSession automatically |
+| output folder | `/sdcard/AUTO_CREATE_CHAND` when All files access is granted, otherwise the app's private `files/AUTO_CREATE_CHAND` |
+
+### Build the APK
+
+GitHub Actions builds every push that touches `chand_bypass.py`, `apk/` or the workflow:
 
 - workflow: `.github/workflows/android.yml`
-- output: `chand-bypass-32bit-<version>.apk` artifact
-- tags `v*` also publish a GitHub release with the APK attached
+- Java 17, Python 3.11, Android SDK 36, Gradle 8.11.1
+- output artifact: `chand-standalone-<version>.apk`
+- tags `v*` publish a GitHub release with the APK attached
 
-Manual local build (Java 17 + Android SDK 34):
+Local build (Linux/macOS, Android SDK 36, Python 3.11 on `PATH`):
 
 ```bash
-gradle -p apk assembleRelease -PversionName=1.0.0 -PversionCode=1
+gradle -p apk assembleRelease -PversionName=2.0.0 -PversionCode=1
 ```
 
-The Gradle task copies the repository-root `chand_bypass.py` into the APK assets on every build, so the APK can never ship a stale payload.
+The `stagePayload` Gradle task copies the repository-root `chand_bypass.py` into `apk/app/src/main/python` on every build, so the APK cannot ship a stale tool. The Java glue lives in `apk/app/src/main/java/com/chand/bypass32/` and the WebExtension in `apk/app/src/main/assets/ext/`.
 
+## Termux (same tool, no embedded engine)
 
-## One line installation (Termux)
+The original 32-bit workflow is unchanged and uses Firefox + geckodriver from Termux.
+
+### One-line installation
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Anonymousyasin/chand-bypass-32bit/main/install.sh | bash
 ```
 
-Then run:
+Then:
 
 ```bash
 cd $HOME && python chand_bypass.py
 ```
 
-## Manual setup
+The installer needs Termux from F-Droid (the Play Store build is dead), Python and the 32-bit Firefox engine. If you prefer to do it by hand, use the manual steps below.
 
-1. Update Termux packages:
+### Manual setup
 
 ```bash
 pkg update && pkg upgrade -y
+pkg install -y python firefox geckodriver
+curl -fsSL https://raw.githubusercontent.com/Anonymousyasin/chand-bypass-32bit/main/chand_bypass.py -o $HOME/chand_bypass.py
+cd $HOME && python chand_bypass.py
 ```
 
-2. Install Python:
-
-```bash
-pkg install -y python
-```
-
-3. Install the 32-bit browser engine (recommended on armv7):
-
-```bash
-pkg install -y firefox geckodriver
-```
-
-4. Optional: install Chromium for the Chrome engine:
+Optional Chromium engine (64-bit devices only; Chromium traps on Meta's JS on many 32-bit phones):
 
 ```bash
 pkg install -y chromium chromedriver
 ```
 
-5. Get the tool:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Anonymousyasin/chand-bypass-32bit/main/chand_bypass.py -o $HOME/chand_bypass.py
-chmod +x $HOME/chand_bypass.py
-```
-
-6. Run it:
-
-```bash
-cd $HOME && python chand_bypass.py
-```
-
-Storage folders are created automatically under `/sdcard/AUTO_CREATE_CHAND` (falls back to `$HOME/AUTO_CREATE_CHAND` if shared storage is unavailable).
+Storage folders are created automatically under `/sdcard/AUTO_CREATE_CHAND`, falling back to `$HOME/AUTO_CREATE_CHAND` when shared storage is unavailable.
 
 ## Configuration
 
-Settings live in `chand_config.json` inside the output folder and are editable from the menu (`4` settings) or the CLI.
+### Termux / CLI
+
+Settings live in `chand_config.json` in the output folder and can be edited from the menu (`4`) or the command line.
 
 | key | default | meaning |
 |---|---|---|
-| `mail` | `mailtm` | inbox provider (mail.tm only for auto create) |
-| `confirm_mode` | `landed` | `landed` = accept session as soon as it appears (fast), `email` = wait for the OTP |
+| `mail` | `mailtm` | inbox provider (`mailtm` for auto create) |
+| `confirm_mode` | `landed` | `landed` = accept the session as soon as it appears; `email` = wait for the OTP |
 | `otp_timeout` | `240` | seconds to wait for the confirmation mail |
 | `count` | `1` | default accounts per run |
 | `show` | `false` | show the browser window |
-| `headless` | `auto` | `auto`, `old`, or `new` headless mode |
-| `engine` | `auto` | `auto`, `chrome`, or `firefox`; auto picks Firefox on 32-bit when installed |
+| `headless` | `auto` | `auto`, `old` or `new` headless mode |
+| `engine` | `auto` | `auto`, `chrome` or `firefox`; auto picks Firefox on 32-bit |
 | `reuse_attempts` | `2` | attempts per account |
 | `xlsx` | `true` | append each account to the workbook |
-| `xlsx_path` | `exports/accounts.xlsx` | workbook path (relative to the output folder) |
-| `twofa_enroll` | `false` | generate a 2FA secret per account |
+| `xlsx_path` | `exports/accounts.xlsx` | workbook path relative to the output folder |
+| `twofa_enroll` | `false` | generate a TOTP secret per account |
 
-### Menu
+Menu: `1` quick create, `2` manual account, `3` accounts, `4` settings, `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
 
-- `1` quick create - temp inbox, pick how many accounts
-- `2` manual account - your own email, paste the code yourself
-- `3` accounts - view workbook rows
-- `4` settings - mail, OTP, browser, engine, xlsx, 2FA
-- `5` test inbox - create one mailbox and watch it
-- `6` tools - xlsx view/merge, 2FA code, SMS
-
-### CLI
+CLI examples:
 
 ```bash
 python chand_bypass.py -n 3 --confirm-mode landed
@@ -140,33 +130,29 @@ python chand_bypass.py -n 1 --engine firefox --xlsx --2fa
 python chand_bypass.py --help
 ```
 
-Useful flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--xlsx/--no-xlsx`, `--xlsx-path`, `--2fa`.
+Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--xlsx/--no-xlsx`, `--xlsx-path`, `--2fa`.
+
+### Standalone
+
+The APK forces the fast path: `mailtm`, `landed`, workbook on, 2FA on, desktop GeckoView. It reads `chand_config.json` from the output folder only for `otp_timeout` and `reuse_attempts`; it never writes a config file. The only output is `exports/accounts.xlsx`.
 
 ## Output
 
-Everything lands in `/sdcard/AUTO_CREATE_CHAND`:
+- `exports/accounts.xlsx` - the only stored account artifact. Header plus one row per account: `uid | pass | 2fa key | cookie`.
+- The cookie column is the full `name=value; ...` header, including HttpOnly `xs` and `c_user`.
+- No accounts file, cookie files, avatars, 2FA store or screenshots are kept. In the embedded app, confirmation debug dumps and failure screenshots are disabled.
 
-- `exports/accounts.xlsx` - the only stored account artifact. One row per account, exactly four columns: `uid | pass | 2fa key | cookie`
-- `chand_config.json` - tool settings (no account data)
-
-No accounts file, no cookie files, no avatar files, no 2FA store. If a workbook path is broken (a file where a folder belongs, or a folder where the workbook belongs) the tool renames the stray entry aside and rebuilds the workbook.
-
-The on-screen card still shows status, uid, url, pass, 2FA code and cookie - it is display only and is not saved.
-
-## 32-bit notes
-
-- The tool detects armv7l / armv8l / i686 and defaults to the Firefox engine.
-- Chromium on 32-bit traps on Facebook's JS with `SIGTRAP`; that is an environment limit, not a tool bug.
-- Firefox prefs trim images, media and telemetry for low-RAM devices.
-- Chromium flags in the tool include `--single-process --no-zygote`, a 128 MB JS heap and old headless for Chrome < 132.
+If the workbook path is broken (a file where a folder belongs, or a folder where the workbook belongs), the tool renames the stray entry aside and rebuilds the workbook. Duplicate uids are not appended twice.
 
 ## Troubleshooting
 
-- **`firefox` or `geckodriver` missing**: `pkg install firefox geckodriver`
-- **Renderer crash / session died**: switch to the Firefox engine (`--engine firefox` or settings `e`)
-- **No form rendered**: clear the profile from settings (`p`) and retry
-- **mail.tm errors**: the provider rate-limits; wait and retry
-- **Storage errors**: `/sdcard` is unavailable - the tool falls back to `$HOME/AUTO_CREATE_CHAND`
+- **All files access denied**: the app shows its private output path; grant access from Settings > Apps > chand standalone > Permissions, then reopen the app.
+- **Engine did not come up**: force-stop and reopen the app. The log shows the extension bridge diagnostic (`tabs`/`ids`) at the start of each run.
+- **No form rendered**: the page may be rate-limited or offline. Retry; the tool rebuilds the browser session automatically.
+- **mail.tm errors**: the provider rate-limits; wait and retry.
+- **Termux: `firefox` or `geckodriver` missing**: `pkg install firefox geckodriver`.
+- **Termux: renderer crash / session died**: use the Firefox engine (`--engine firefox`).
+- **Termux: storage errors**: `/sdcard` unavailable, so the tool fell back to `$HOME/AUTO_CREATE_CHAND`.
 
 ## Legal
 

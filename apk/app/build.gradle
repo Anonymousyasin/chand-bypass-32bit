@@ -1,20 +1,26 @@
 plugins {
     id "com.android.application"
+    id "com.chaquo.python"
 }
 
-def appVersionName = (project.findProperty("versionName") ?: "1.0.0").toString()
+def appVersionName = (project.findProperty("versionName") ?: "2.0.0").toString()
 def appVersionCode = (project.findProperty("versionCode") ?: "1").toString().toInteger()
 
 android {
     namespace "com.chand.bypass32"
-    compileSdk 34
+    compileSdk 36
+    buildToolsVersion "36.0.0"
 
     defaultConfig {
         applicationId "com.chand.bypass32"
-        minSdk 23
-        targetSdk 34
+        minSdk 26
+        targetSdk 36
         versionCode appVersionCode
         versionName appVersionName
+
+        ndk {
+            abiFilters "arm64-v8a", "armeabi-v7a"
+        }
     }
 
     buildFeatures {
@@ -39,17 +45,41 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
-            excludes += ["META-INF/**"]
+            excludes += [
+                    "META-INF/DEPENDENCIES",
+                    "META-INF/LICENSE*",
+                    "META-INF/NOTICE*",
+                    "META-INF/*.version"
+            ]
+            pickFirsts += ["META-INF/*.kotlin_module"]
+            merges += ["META-INF/services/*"]
         }
     }
 }
 
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        pyc {
+            src = true
+        }
+    }
+}
+
+dependencies {
+    implementation "org.mozilla.geckoview:geckoview:162.0.20261204170453"
+}
+
 // The Python tool at the repository root is the single source of truth.
-// It is copied into assets on every build so the APK can never ship a stale payload.
+// It is copied into the Chaquopy source set on every build so the APK can
+// never ship a stale payload.
 def stagePayload = tasks.register("stagePayload", Copy) {
     from rootProject.file("../chand_bypass.py")
-    into layout.projectDirectory.dir("src/main/assets")
+    into layout.projectDirectory.dir("src/main/python")
     rename { "chand_bypass.py" }
 }
 

@@ -1,0 +1,24 @@
+{
+  "manifest_version": 2,
+  "name": "chand engine bridge",
+  "version": "1.0",
+  "description": "Executes page scripts and reads cookies for the embedded chand runner.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "chand@yasin.local"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "geckoViewAddons",
+    "tabs",
+    "cookies",
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  }
+}

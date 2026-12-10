@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build APK
+    name: Build standalone APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -32,10 +32,20 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: "8.11.1"
 
       - name: Resolve version
         id: version
@@ -44,7 +54,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
-            echo "name=1.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            echo "name=2.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
           fi
           echo "Building version $(grep '^name=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)"
 
@@ -60,13 +70,13 @@ jobs:
         run: |
           mkdir -p dist
           cp apk/app/build/outputs/apk/release/app-release.apk \
-             "dist/chand-bypass-32bit-${{ steps.version.outputs.name }}.apk"
+             "dist/chand-standalone-${{ steps.version.outputs.name }}.apk"
           ls -lh dist/
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: chand-bypass-32bit-apk
+          name: chand-standalone-apk
           path: dist/*.apk
           if-no-files-found: error
 
@@ -77,5 +87,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.apk \
-            --title "chand 32bit ${GITHUB_REF_NAME#v}" \
-            --notes "Standalone APK bootstrapper for the 32-bit Termux tool. Built from ${GITHUB_SHA}."
+            --title "chand standalone ${GITHUB_REF_NAME#v}" \
+            --notes "Standalone APK: embedded Python and Firefox engine, mail.tm inboxes, 2FA capture, one workbook at exports/accounts.xlsx. Built from ${GITHUB_SHA}."

@@ -1,18 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">chand 32bit</string>
-    <string name="eyebrow">ARMV7 / TERMUX</string>
-    <string name="title">chand bypass</string>
-    <string name="subtitle">Facebook account creator for 32-bit phones. The APK ships the tool, installs the engines in Termux, and starts runs without typing a command.</string>
-    <string name="last_action">LAST ACTION</string>
-    <string name="setup">Set up Termux</string>
+    <string name="app_name">chand standalone</string>
+    <string name="eyebrow">STANDALONE / EMBEDDED</string>
+    <string name="title">chand</string>
+    <string name="subtitle">Facebook account creator with Python and the Firefox engine built in. No Termux, no installs, no shell.</string>
+    <string name="storage_label">STORAGE</string>
+    <string name="grant_storage">Grant storage access</string>
+    <string name="storage_private">App-private storage. Grant All files access to write /sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx.</string>
+    <string name="storage_external">Writing /sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx</string>
+    <string name="last_action">STATUS</string>
     <string name="count_label">ACCOUNTS</string>
-    <string name="run">Run</string>
-    <string name="check">Check setup</string>
+    <string name="password_label">PASSWORD (BLANK = RANDOM)</string>
+    <string name="password_hint">optional shared password</string>
+    <string name="run">Create accounts</string>
     <string name="stop">Stop</string>
-    <string name="output_label">OUTPUT</string>
-    <string name="open_folder">Open AUTO_CREATE_CHAND folder</string>
-    <string name="open_workbook">Open accounts.xlsx</string>
+    <string name="detail_title">LATEST ACCOUNT</string>
+    <string name="uid_label">UID</string>
+    <string name="url_label">PROFILE</string>
+    <string name="pass_label">PASSWORD</string>
+    <string name="twofa_label">2FA KEY</string>
+    <string name="code_label">2FA CODE</string>
+    <string name="cookie_label">COOKIE</string>
+    <string name="xlsx_label">WORKBOOK</string>
+    <string name="output_label">LOG</string>
+    <string name="open_folder">Copy AUTO_CREATE_CHAND path</string>
+    <string name="open_workbook">Copy accounts.xlsx path</string>
     <string name="source">Source and docs on GitHub</string>
-    <string name="footnote">Requires Termux from F-Droid with allow-external-apps=true. Accounts land in /sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx only.</string>
+    <string name="footnote">One artifact only: exports/accounts.xlsx, four columns (uid, pass, 2fa key, full cookie). Mail provider: mail.tm.</string>
+    <string name="detail_empty">No account yet.</string>
 </resources>

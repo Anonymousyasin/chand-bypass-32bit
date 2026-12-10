@@ -15,6 +15,6 @@ apk/.gradle/
 apk/build/
 apk/app/build/
 apk/local.properties
-apk/app/src/main/assets/chand_bypass.py
+apk/app/src/main/python/chand_bypass.py
 *.apk
 *.keystore

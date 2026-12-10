@@ -11,8 +11,9 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = "https://maven.mozilla.org/maven2/" }
     }
 }
 
-rootProject.name = "chand-bypass-32bit"
+rootProject.name = "chand-standalone"
 include ":app"

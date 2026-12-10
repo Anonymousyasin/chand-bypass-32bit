@@ -21,16 +21,26 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 import zlib
 from email.header import decode_header
 from xml.sax.saxutils import escape, unescape
 
+# ------------------------------------------------------------------ embedded android engine
+ANDROID_EMBEDDED = False
+_ANDROID = None
+try:
+    import chand_android as _ANDROID
+    ANDROID_EMBEDDED = True
+except Exception:
+    _ANDROID = None
+
 # ------------------------------------------------------------------ paths
 HOME = os.environ.get("HOME", os.path.expanduser("~"))
-FOLDER_PATH = "/sdcard/AUTO_CREATE_CHAND"
-if not os.path.isdir("/sdcard"):
+FOLDER_PATH = os.environ.get("CHAND_HOME") or "/sdcard/AUTO_CREATE_CHAND"
+if not os.path.isdir("/sdcard") and not os.environ.get("CHAND_HOME"):
     FOLDER_PATH = os.path.join(HOME, "AUTO_CREATE_CHAND")
 try:
     os.makedirs(FOLDER_PATH, exist_ok=True)
@@ -274,6 +284,8 @@ def firefox_ready():
 
 
 def choose_engine(cfg=None):
+    if ANDROID_EMBEDDED:
+        return "firefox"
     wanted = str((cfg or {}).get("engine") or "auto").lower()
     if wanted == "firefox":
         return "firefox" if firefox_ready() else "chrome"
@@ -993,7 +1005,7 @@ class IMAPMail:
         return ""
 
 # ------------------------------------------------------------------ webdriver
-class WD:
+class _WD:
     KEY = "element-6066-11e4-a52e-4f735466cecf"
 
     def __init__(self, base, engine="chrome"):
@@ -1337,6 +1349,230 @@ class WD:
         except Exception:
             pass
 
+
+ANDROID_JS_HELPERS = r"""
+function __chandQuery(u, s) {
+  if (u === 'xpath') {
+    const r = document.evaluate(s, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    const a = [];
+    for (let i = 0; i < r.snapshotLength; i++) a.push(r.snapshotItem(i));
+    return a;
+  }
+  return Array.prototype.slice.call(document.querySelectorAll(s));
+}
+function __chandAt(u, s, i) {
+  const a = __chandQuery(u, s);
+  const el = a[i];
+  if (!el) throw new Error('stale element reference');
+  return el;
+}
+function __chandVis(e) {
+  return !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+}
+function __chandSet(el, value) {
+  try { el.focus(); } catch (e) {}
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+  const text = String(value);
+  if (desc && desc.set) desc.set.call(el, text); else el.value = text;
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  try { el.dispatchEvent(new FocusEvent('blur', { bubbles: true })); } catch (e) {}
+}
+"""
+
+ANDROID_COUNT_JS = ANDROID_JS_HELPERS + r"""
+return __chandQuery(arguments[0], arguments[1]).length;
+"""
+
+ANDROID_CLICK_JS = ANDROID_JS_HELPERS + r"""
+const el = __chandAt(arguments[0], arguments[1], arguments[2]);
+try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+if (el.disabled) throw new Error('element not interactable');
+el.click();
+return true;
+"""
+
+ANDROID_TEXT_JS = ANDROID_JS_HELPERS + r"""
+const el = __chandAt(arguments[0], arguments[1], arguments[2]);
+return (el.innerText || el.textContent || '').trim();
+"""
+
+ANDROID_ATTR_JS = ANDROID_JS_HELPERS + r"""
+const el = __chandAt(arguments[0], arguments[1], arguments[2]);
+const name = arguments[3];
+if (name === 'value') return el.value == null ? '' : String(el.value);
+const out = el.getAttribute(name);
+return out == null ? null : String(out);
+"""
+
+ANDROID_SEND_JS = ANDROID_JS_HELPERS + r"""
+const el = __chandAt(arguments[0], arguments[1], arguments[2]);
+if (el.disabled || el.readOnly) throw new Error('element not interactable');
+__chandSet(el, arguments[3]);
+return true;
+"""
+
+ANDROID_SHOWN_JS = ANDROID_JS_HELPERS + r"""
+const el = __chandAt(arguments[0], arguments[1], arguments[2]);
+return __chandVis(el);
+"""
+
+ANDROID_PRESS_JS = ANDROID_JS_HELPERS + r"""
+const keys = arguments[0] || [];
+const el = document.activeElement;
+for (const key of keys) {
+  if (key === '\ue007') {
+    if (el) {
+      try { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true })); } catch (e) {}
+      try { el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true })); } catch (e) {}
+    }
+    const form = (el && el.form) || document.querySelector('form');
+    if (form && form.requestSubmit) { try { form.requestSubmit(); } catch (e) {} }
+    const btn = Array.prototype.slice.call(document.querySelectorAll('button, [role=button]'))
+      .find((b) => __chandVis(b) && /continue|confirm|next|submit/i.test(b.innerText || ''));
+    if (btn) btn.click();
+  } else if (/^[0-9]$/.test(key) && el && 'value' in el) {
+    const next = String(el.value || '') + key;
+    __chandSet(el, next);
+    try { el.dispatchEvent(new KeyboardEvent('keydown', { key: key, bubbles: true, cancelable: true })); } catch (e) {}
+    try { el.dispatchEvent(new KeyboardEvent('keyup', { key: key, bubbles: true, cancelable: true })); } catch (e) {}
+  }
+}
+return true;
+"""
+
+
+class AndroidWD(_WD):
+    """WebDriver-shaped facade over the embedded GeckoView engine."""
+
+    KEY = "element-6066-11e4-a52e-4f735466cecf"
+
+    def __init__(self, base=None, engine="firefox"):
+        super().__init__("android://embedded", engine)
+        self.session_id = "android"
+        self.engine = "firefox"
+
+    def _s(self, path):
+        return path
+
+    def _handle(self, using, selector, index):
+        raw = json.dumps({"u": using, "s": selector, "i": index}, separators=(",", ":"))
+        return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
+
+    def _decode(self, handle):
+        pad = "=" * ((-len(handle)) % 4)
+        try:
+            data = json.loads(base64.urlsafe_b64decode(handle + pad).decode("utf-8"))
+            return str(data["u"]), str(data["s"]), int(data["i"])
+        except Exception as exc:
+            raise RuntimeError("stale element reference") from exc
+
+    def _js(self, script, args=None, timeout=25):
+        return _ANDROID.exec_js(script, json.dumps(args or []), int(timeout * 1000))
+
+    def _js_async(self, script, args=None, timeout=40):
+        return _ANDROID.exec_js(script, json.dumps(args or []), int(timeout * 1000), True)
+
+    def _req(self, method, path, body=None, timeout=90):
+        body = body or {}
+        if not ANDROID_EMBEDDED or _ANDROID is None:
+            raise RuntimeError("embedded engine unavailable")
+
+        if path.endswith("/url"):
+            if method == "POST":
+                _ANDROID.navigate(str(body.get("url") or ""))
+                return {"value": None}
+            return {"value": _ANDROID.url()}
+
+        if path.endswith("/cookie"):
+            if method == "DELETE":
+                _ANDROID.clear_cookies()
+                return {"value": None}
+            return {"value": _ANDROID.cookies()}
+
+        if path.endswith("/execute/sync"):
+            script = str(body.get("script") or "")
+            args = body.get("args") or []
+            return {"value": self._js(script, args, timeout=timeout)}
+
+        if path.endswith("/execute/async"):
+            script = str(body.get("script") or "")
+            args = body.get("args") or []
+            return {"value": self._js_async(script, args, timeout=timeout)}
+
+        if path.endswith("/actions"):
+            keys = []
+            for group in (body.get("actions") or []):
+                for action in (group.get("actions") or []):
+                    if action.get("type") == "keyDown":
+                        keys.append(str(action.get("value") or ""))
+            return {"value": self._js(ANDROID_PRESS_JS, [keys], timeout=timeout)}
+
+        if path.endswith("/element"):
+            using = str(body.get("using") or "css selector")
+            selector = str(body.get("value") or "")
+            count = int(self._js(ANDROID_COUNT_JS, [using, selector], timeout=timeout) or 0)
+            if count < 1:
+                return {"value": {}}
+            return {"value": {self.KEY: self._handle(using, selector, 0)}}
+
+        if path.endswith("/elements"):
+            using = str(body.get("using") or "css selector")
+            selector = str(body.get("value") or "")
+            count = int(self._js(ANDROID_COUNT_JS, [using, selector], timeout=timeout) or 0)
+            return {"value": [{self.KEY: self._handle(using, selector, index)}
+                              for index in range(min(count, 400))]}
+
+        match = re.search(r"/element/([^/]+)/(.+)$", path)
+        if match:
+            using, selector, index = self._decode(urllib.parse.unquote(match.group(1)))
+            action = match.group(2)
+            if action == "click":
+                return {"value": self._js(ANDROID_CLICK_JS, [using, selector, index], timeout=timeout)}
+            if action == "text":
+                return {"value": self._js(ANDROID_TEXT_JS, [using, selector, index], timeout=timeout)}
+            if action.startswith("attribute/"):
+                name = urllib.parse.unquote(action.split("/", 1)[1])
+                return {"value": self._js(ANDROID_ATTR_JS, [using, selector, index, name], timeout=timeout)}
+            if action == "displayed":
+                return {"value": bool(self._js(ANDROID_SHOWN_JS, [using, selector, index], timeout=timeout))}
+            if action == "value":
+                text = str(body.get("text") or "")
+                return {"value": self._js(ANDROID_SEND_JS, [using, selector, index, text], timeout=timeout)}
+            raise RuntimeError(f"unsupported element action: {action}")
+
+        if path.endswith("/screenshot"):
+            return {"value": ""}
+
+        if method == "DELETE":
+            return {"value": None}
+
+        raise RuntimeError(f"unsupported embedded command: {method} {path}")
+
+    def new_session(self, profile=None, cache=None):
+        _ANDROID.reset()
+        self.session_id = "android"
+        return self.session_id
+
+    def alive(self):
+        try:
+            return bool(_ANDROID.alive())
+        except Exception:
+            return False
+
+    def screenshot(self, path):
+        return False
+
+    def quit(self):
+        pass
+
+
+def WD(base=None, engine="chrome"):
+    if ANDROID_EMBEDDED:
+        return AndroidWD(base, engine)
+    return _WD(base, engine)
+
 # ------------------------------------------------------------------ driver
 def clean_profile_locks():
     for name in ("SingletonLock", "SingletonSocket", "SingletonCookie", "lockfile"):
@@ -1430,6 +1666,8 @@ def start_geckodriver():
 
 
 def start_driver(engine):
+    if ANDROID_EMBEDDED:
+        return None, "android", None
     if engine == "firefox":
         return start_geckodriver()
     return start_chromedriver()
@@ -1651,10 +1889,13 @@ def dump_confirm(wd, reason=""):
             except Exception:
                 pass
             lines.append(f"  {'visible' if shown else 'hidden'} " + " ".join(parts))
-        path = os.path.join(FOLDER_PATH, "confirm_debug.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-        log(f"[!] confirm debug -> {path}")
+        if ANDROID_EMBEDDED:
+            log("[!] confirm debug: " + " | ".join(lines[:40]))
+        else:
+            path = os.path.join(FOLDER_PATH, "confirm_debug.txt")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            log(f"[!] confirm debug -> {path}")
     except Exception as exc:
         log(f"[!] confirm debug failed: {exc}")
 
@@ -1930,7 +2171,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         raise RuntimeError("no confirmation code available")
     except Exception as exc:
         log(f"[!] registration error: {type(exc).__name__}: {exc}")
-        if wd:
+        if wd and not ANDROID_EMBEDDED:
             wd.screenshot(os.path.join(FOLDER_PATH, f"fail_{int(time.time())}.png"))
         return uid, "failed", {}
     finally:
@@ -1948,6 +2189,11 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
 
 # ------------------------------------------------------------------ records
 def show_account(record):
+    if ANDROID_EMBEDDED and _ANDROID is not None:
+        try:
+            _ANDROID.record(record)
+        except Exception:
+            pass
     status = str(record.get("status") or "")
     print()
     print(f"  {paint(f'{status:<12}', status_style(status))} {paint(str(record.get('email') or '?'), Palette.BONE)}")
@@ -2120,7 +2366,8 @@ def quick_create(cfg, target, shared_password=""):
     made = confirmed_total = created_total = attempts = 0
     misses = 0
     started = time.time()
-    while made < target and attempts < cap:
+    while (made < target and attempts < cap
+           and not (ANDROID_EMBEDDED and _ANDROID is not None and _ANDROID.stopped())):
         attempts += 1
         print()
         print(rule())
