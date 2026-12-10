@@ -129,11 +129,19 @@ def run(count=1, password=""):
             "engine": "firefox",
             "confirm_mode": "landed",
             "xlsx": True,
+            "xlsx_path": "exports/accounts.xlsx",
             "twofa_enroll": True,
+            "profile_picture": False,
+            "reuse_attempts": 2,
             "show": False,
             "headless": "auto",
         })
         core.apply_runtime(cfg)
+        try:
+            if not App.externalStorageGranted():
+                App.log("[!] All files access not granted; writing to app-private storage\n")
+        except Exception:
+            pass
         App.state("Creating %d account%s" % (count, "" if count == 1 else "s"))
         result = core.quick_create(cfg, count, password)
         App.finished(json.dumps(result))

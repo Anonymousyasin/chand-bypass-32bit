@@ -86,3 +86,10 @@ def stagePayload = tasks.register("stagePayload", Copy) {
 tasks.named("preBuild").configure {
     dependsOn stagePayload
 }
+
+// The generated chand_bypass.py lives inside the Python source set, so every
+// Chaquopy merge task must wait for the staging copy instead of relying on
+// task order.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources") }.configureEach {
+    dependsOn stagePayload
+}
