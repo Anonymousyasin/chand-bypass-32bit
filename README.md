@@ -1,6 +1,6 @@
 # chand bypass - 32-bit (Termux / armv7)
 
-Standalone Facebook / Meta account creator for 32-bit Termux devices. Stdlib-only Python tool with a full terminal menu, mail.tm inboxes, cookie export, xlsx workbook, 2FA secrets and avatar generation.
+Standalone Facebook / Meta account creator for 32-bit Termux devices. Stdlib-only Python tool with a full terminal menu, mail.tm inboxes and a single xlsx workbook output (`uid | pass | 2fa key | cookie`). Nothing else is stored.
 
 Built for armv7l / armv8l / i686 (low-RAM phones), where Chromium's renderer traps on Meta's JavaScript. On those devices chand drives **Firefox + geckodriver** automatically; Chromium stays available as an engine option.
 
@@ -81,42 +81,37 @@ Settings live in `chand_config.json` inside the output folder and are editable f
 | `reuse_attempts` | `2` | attempts per account |
 | `xlsx` | `true` | append each account to the workbook |
 | `xlsx_path` | `exports/accounts.xlsx` | workbook path (relative to the output folder) |
-| `profile_picture` | `false` | generate a profile-picture PNG per account |
-| `pfp_dir` | `profiles/pfp` | avatar output folder |
 | `twofa_enroll` | `false` | generate a 2FA secret per account |
-| `twofa_store` | `state/2fa.json` | 2FA secret store |
 
 ### Menu
 
 - `1` quick create - temp inbox, pick how many accounts
 - `2` manual account - your own email, paste the code yourself
-- `3` accounts - view records and cookies
-- `4` settings - mail, OTP, browser, engine, xlsx, 2FA, avatars
+- `3` accounts - view workbook rows
+- `4` settings - mail, OTP, browser, engine, xlsx, 2FA
 - `5` test inbox - create one mailbox and watch it
-- `6` tools - xlsx export/merge, 2FA, avatars
+- `6` tools - xlsx view/merge, 2FA code, SMS
 
 ### CLI
 
 ```bash
 python chand_bypass.py -n 3 --confirm-mode landed
-python chand_bypass.py -n 1 --engine firefox --xlsx --2fa --avatar
+python chand_bypass.py -n 1 --engine firefox --xlsx --2fa
 python chand_bypass.py --help
 ```
 
-Useful flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--xlsx/--no-xlsx`, `--xlsx-path`, `--2fa`, `--avatar`.
+Useful flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--xlsx/--no-xlsx`, `--xlsx-path`, `--2fa`.
 
 ## Output
 
 Everything lands in `/sdcard/AUTO_CREATE_CHAND`:
 
-- `ACCOUNTS.txt` - one line per account (email, mail pass, fb pass, name, uid, timestamp, status)
-- `<email>.cookies.json` / `<email>.cookie.txt` - full cookie export
-- `exports/accounts.xlsx` - workbook with `uid | pass | 2fa secret | code | cookies`
-- `profiles/pfp/<email>.png` - generated avatars
-- `state/2fa.json` - 2FA secrets
-- `chand_config.json` - saved settings
+- `exports/accounts.xlsx` - the only stored account artifact. One row per account, exactly four columns: `uid | pass | 2fa key | cookie`
+- `chand_config.json` - tool settings (no account data)
 
-Statuses: `confirmed`, `created` (session landed), `unconfirmed`, `failed`.
+No accounts file, no cookie files, no avatar files, no 2FA store. If a workbook path is broken (a file where a folder belongs, or a folder where the workbook belongs) the tool renames the stray entry aside and rebuilds the workbook.
+
+The on-screen card still shows status, uid, url, pass, 2FA code and cookie - it is display only and is not saved.
 
 ## 32-bit notes
 

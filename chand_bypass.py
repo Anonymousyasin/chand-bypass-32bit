@@ -311,7 +311,7 @@ def session_dead(exc):
 
 
 # ------------------------------------------------------------------ xlsx
-XLSX_HEADER = ("uid", "pass", "2fa secret", "code", "cookies")
+XLSX_HEADER = ("uid", "pass", "2fa key", "cookie")
 XLSX_SHEET = "xl/worksheets/sheet1.xml"
 
 
@@ -346,7 +346,12 @@ def _xsheet(rows):
 
 def xlsx_write(path, rows):
     target = os.path.abspath(path)
-    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    parent = os.path.dirname(target) or "."
+    if os.path.isfile(parent):
+        os.rename(parent, parent + f".file_{int(time.time())}")
+    os.makedirs(parent, exist_ok=True)
+    if os.path.isdir(target):
+        os.rename(target, target + f".old_{int(time.time())}")
     files = {
         "[Content_Types].xml": (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -403,14 +408,14 @@ def xlsx_read(path):
     return rows
 
 
-def xlsx_append(path, uid, password, cookie_header, twofa_secret="", code=""):
+def xlsx_append(path, uid, password, cookie_header, twofa_secret=""):
     uid = str(uid or "").strip()
     if not uid:
         return False
     rows = xlsx_read(path) or [list(XLSX_HEADER)]
     if any(row and str(row[0]).strip() == uid for row in rows[1:]):
         return False
-    rows.append([uid, str(password or ""), str(twofa_secret or ""), str(code or ""), str(cookie_header or "")])
+    rows.append([uid, str(password or ""), str(twofa_secret or ""), str(cookie_header or "")])
     xlsx_write(path, rows)
     return True
 
@@ -1946,8 +1951,7 @@ def show_account(record):
     status = str(record.get("status") or "")
     print()
     print(f"  {paint(f'{status:<12}', status_style(status))} {paint(str(record.get('email') or '?'), Palette.BONE)}")
-    for key in ("fb pass", "mail pass", "name", "uid", "url", "cookie", "file", "txt",
-                "xlsx", "2fa secret", "2fa code", "avatar"):
+    for key in ("uid", "url", "fb pass", "2fa key", "2fa code", "cookie", "xlsx"):
         value = record.get(key)
         if value:
             print(field(key, str(value)))
@@ -1968,66 +1972,31 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None)
         ]
     items = [(cookie.get("name"), cookie.get("value") or "") for cookie in cookie_list]
     header = "; ".join(f"{name}={value}" for name, value in items)
-    stamp = int(time.time())
     if isinstance(status, bool):
         status = "confirmed" if status else ("unconfirmed" if uid else "failed")
     if status not in ("confirmed", "created", "unconfirmed", "failed"):
         status = "unconfirmed" if uid else "failed"
-    with open(os.path.join(FOLDER_PATH, "ACCOUNTS.txt"), "a", encoding="utf-8") as handle:
-        handle.write(
-            f"email={mailbox.email} | mailpass={mailbox.password} | fbpass={password} | "
-            f"name={first} {last} | uid={uid or 'FAILED'} | ts={stamp} | status={status}\n"
-        )
     record = {
         "status": status,
         "email": mailbox.email,
         "fb pass": password,
-        "mail pass": getattr(mailbox, "password", ""),
         "name": f"{first} {last}",
         "uid": str(uid or ""),
         "cookie": header,
     }
     if uid:
-        stem = re.sub(r"[^a-z0-9]+", "_", mailbox.email.lower())
-        cookie_json = os.path.join(FOLDER_PATH, f"{stem}.cookies.json")
-        cookie_txt = os.path.join(FOLDER_PATH, f"{stem}.cookie.txt")
-        with open(cookie_json, "w", encoding="utf-8") as handle:
-            json.dump(cookie_list, handle, indent=2)
-        with open(cookie_txt, "w", encoding="utf-8") as handle:
-            handle.write(header + "\n")
-        record["file"] = cookie_json
-        record["txt"] = cookie_txt
-        secret = ""
-        code = ""
         if cfg.get("twofa_enroll"):
-            store = SecretStore(asset_path(cfg.get("twofa_store", "state/2fa.json")))
-            entry = {
-                "secret": generate_secret(),
-                "issuer": "Facebook",
-                "account": mailbox.email,
-                "uid": str(uid),
-                "digits": 6,
-                "period": 30,
-                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            }
-            store.put(str(uid), entry)
-            secret = entry["secret"]
-            code = totp(secret)
-            record["2fa secret"] = secret
-            record["2fa code"] = code
+            secret = generate_secret()
+            record["2fa key"] = secret
+            record["2fa code"] = totp(secret)
         if cfg.get("xlsx", True):
             target = asset_path(cfg.get("xlsx_path", "exports/accounts.xlsx"))
             try:
-                written = xlsx_append(target, uid, password, header, secret, code)
+                written = xlsx_append(target, uid, password, header, record.get("2fa key", ""))
                 record["xlsx"] = target if written else f"{target} (duplicate)"
             except Exception as exc:
-                record["xlsx"] = f"failed: {type(exc).__name__}"
+                record["xlsx"] = f"failed: {type(exc).__name__}: {exc}"
                 log(f"[!] xlsx append failed: {type(exc).__name__}: {exc}")
-        if cfg.get("profile_picture"):
-            try:
-                record["avatar"] = ensure_avatar(asset_path(cfg.get("pfp_dir", "profiles/pfp")), mailbox.email)
-            except Exception:
-                pass
         record["url"] = f"https://www.facebook.com/profile.php?id={uid}"
     show_account(record)
     return status
@@ -2087,33 +2056,27 @@ class PendingMailbox:
 
 
 def accounts_path():
-    return os.path.join(FOLDER_PATH, "ACCOUNTS.txt")
+    return asset_path(load_config().get("xlsx_path", "exports/accounts.xlsx"))
 
 
 def read_accounts():
-    try:
-        with open(accounts_path(), "r", encoding="utf-8") as handle:
-            return [line.rstrip("\n") for line in handle if line.strip()]
-    except OSError:
+    rows = xlsx_read(accounts_path())
+    if not rows:
         return []
+    header = [str(value).strip().lower() for value in rows[0]]
+    records = []
+    for row in rows[1:]:
+        record = {}
+        for index, value in enumerate(row):
+            record[header[index] if index < len(header) else str(index)] = value
+        if any(str(value).strip() for value in record.values()):
+            records.append(record)
+    return records
 
 
 def account_stats():
     rows = read_accounts()
-    confirmed = sum(1 for row in rows if "status=confirmed" in row)
-    created = sum(1 for row in rows if "status=created" in row)
-    unconfirmed = sum(1 for row in rows if "status=unconfirmed" in row)
-    failed = len(rows) - confirmed - created - unconfirmed
-    return len(rows), confirmed, created, unconfirmed, failed
-
-
-def parse_record(row):
-    record = {}
-    for part in row.split(" | "):
-        if "=" in part:
-            key, value = part.split("=", 1)
-            record[key.strip()] = value.strip()
-    return record
+    return len(rows), 0, len(rows), 0, 0
 
 
 def status_style(status):
@@ -2127,46 +2090,28 @@ def status_style(status):
 
 def view_accounts():
     print()
-    print(section("accounts", "ACCOUNTS.txt"))
+    print(section("accounts", "workbook rows"))
     print(rule())
     rows = read_accounts()
     if not rows:
         print(f"  {paint('no records yet', Palette.MUTED)}")
         return
-    total, confirmed, created, unconfirmed, failed = account_stats()
-    print(field("total", str(total)))
-    print(field("verified", str(confirmed)))
-    print(field("landed", str(created)))
-    print(field("unconfirmed", str(unconfirmed)))
-    print(field("failed", str(failed)))
+    print(field("total", str(len(rows))))
+    print(field("workbook", accounts_path()))
     print(rule())
-    for row in rows[-15:]:
-        rec = parse_record(row)
-        status = rec.get("status", "?")
+    for rec in rows[-15:]:
+        uid = rec.get("uid", "")
         print()
-        print(f"  {paint(f'{status:<12}', status_style(status))} {paint(rec.get('email', '?'), Palette.BONE)}")
-        print(field("uid", rec.get("uid", "-")))
-        if rec.get("uid", "").isdigit():
-            print(field("url", f"https://www.facebook.com/profile.php?id={rec['uid']}"))
-        print(field("fb pass", rec.get("fbpass", "-")))
-        print(field("mail pass", rec.get("mailpass", "-")))
-        stem = re.sub(r"[^a-z0-9]+", "_", rec.get("email", "").lower())
-        cookie_json = os.path.join(FOLDER_PATH, f"{stem}.cookies.json")
-        cookie_txt = os.path.join(FOLDER_PATH, f"{stem}.cookie.txt")
-        if os.path.exists(cookie_txt):
-            try:
-                with open(cookie_txt, "r", encoding="utf-8") as handle:
-                    header = handle.read().strip()
-            except OSError:
-                header = ""
-            if header:
-                print(field("cookie", header))
-            print(field("file", cookie_json))
-            print(field("txt", cookie_txt))
-        if rec.get("ts", "").isdigit():
-            print(field("created", time.strftime("%Y-%m-%d %H:%M", time.localtime(int(rec["ts"])))))
-    if total > 15:
-        print(f"\n  {paint(f'... showing last 15 of {total}', Palette.DIM, Palette.MUTED)}")
+        print(f"  {paint('recorded', Palette.MOSS)} {paint(uid or '?', Palette.BONE)}")
+        if uid:
+            print(field("uid", uid))
+            if uid.isdigit():
+                print(field("url", f"https://www.facebook.com/profile.php?id={uid}"))
+        print(field("fb pass", rec.get("pass", "-")))
+        print(field("2fa key", rec.get("2fa key", "-")))
+        print(field("cookie", rec.get("cookie", "-")))
+    if len(rows) > 15:
+        print(f"\n  {paint(f'... showing last 15 of {len(rows)}', Palette.DIM, Palette.MUTED)}")
 
 
 def quick_create(cfg, target, shared_password=""):
@@ -2329,36 +2274,14 @@ def _cookie_header(cookies):
 
 def rebuild_xlsx(cfg):
     print()
-    print(section("rebuild xlsx", "ACCOUNTS.txt + cookie files -> workbook"))
+    print(section("xlsx contents", "everything the tool stores"))
     print(rule())
     target = asset_path(cfg.get("xlsx_path", "exports/accounts.xlsx"))
-    store = SecretStore(asset_path(cfg.get("twofa_store", "state/2fa.json")))
-    added = skipped = 0
-    for row in read_accounts():
-        rec = parse_record(row)
-        uid = rec.get("uid", "")
-        if not uid or uid == "FAILED":
-            skipped += 1
-            continue
-        stem = re.sub(r"[^a-z0-9]+", "_", rec.get("email", "").lower())
-        cookies = []
-        path = os.path.join(FOLDER_PATH, f"{stem}.cookies.json")
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as handle:
-                    cookies = json.load(handle)
-            except (OSError, json.JSONDecodeError):
-                cookies = []
-        secret = (store.find(uid=uid, email=rec.get("email", "")) or {}).get("secret", "")
-        code = totp(secret) if is_secret(secret) else ""
-        if xlsx_append(target, uid, rec.get("fbpass", ""), _cookie_header(cookies), secret, code):
-            added += 1
-        else:
-            skipped += 1
+    rows = xlsx_read(target)
     print(field("workbook", target))
-    print(field("added", str(added)))
-    print(field("skipped", str(skipped)))
-    print(field("rows", str(xlsx_count(target))))
+    print(field("rows", str(max(0, len(rows) - 1))))
+    for row in rows[-8:]:
+        print(field("row", " | ".join(str(value) for value in row)[:150]))
 
 
 def merge_xlsx(cfg):
@@ -2387,39 +2310,18 @@ def merge_xlsx(cfg):
 
 def totp_tool(cfg):
     print()
-    print(section("2fa codes", "stored secrets or a raw base32 secret"))
+    print(section("2fa codes", "from a raw base32 secret"))
     print(rule())
-    store = SecretStore(asset_path(cfg.get("twofa_store", "state/2fa.json")))
-    print(field("store", f"{store.path} · {store.count()} secrets"))
-    target = ask("uid, email or base32 secret")
-    if not target:
-        return
-    record = store.find(uid=target, email=target) or {}
-    secret = target if is_secret(target) else record.get("secret", "")
+    secret = ask("base32 secret")
     if not secret:
-        print(f"  {paint('nothing stored for that account', Palette.CLAY)}")
         return
-    info = totp_info(secret, int(record.get("period") or 30), int(record.get("digits") or 6))
+    if not is_secret(secret):
+        print(f"  {paint('not a valid base32 secret', Palette.CLAY)}")
+        return
+    info = totp_info(secret)
     print(field("code", info["code"]))
     print(field("remaining", f"{info['remaining']}s / {info['period']}s"))
     print(field("secret", secret))
-
-
-def make_avatars(cfg):
-    print()
-    print(section("profile pictures", "deterministic png per account"))
-    print(rule())
-    directory = asset_path(cfg.get("pfp_dir", "profiles/pfp"))
-    made = 0
-    for row in read_accounts():
-        rec = parse_record(row)
-        email = rec.get("email", "")
-        if not email:
-            continue
-        ensure_avatar(directory, email)
-        made += 1
-    print(field("folder", directory))
-    print(field("pictures", str(made)))
 
 
 PHONE_BASE = "https://receive-sms-free.cc"
@@ -2488,18 +2390,15 @@ def phone_inbox(cfg):
 def tools(cfg):
     while True:
         print()
-        print(section("tools", "xlsx · 2fa · avatars · sms"))
+        print(section("tools", "xlsx · 2fa · sms"))
         print(rule())
         print(field("xlsx", f"{'on' if cfg.get('xlsx', True) else 'off'} · {asset_path(cfg.get('xlsx_path', 'exports/accounts.xlsx'))}"))
         print(field("xlsx rows", str(xlsx_count(asset_path(cfg.get("xlsx_path", "exports/accounts.xlsx"))))))
-        print(field("2fa secrets", str(SecretStore(asset_path(cfg.get('twofa_store', 'state/2fa.json'))).count())))
-        print(field("avatars", f"{'on' if cfg.get('profile_picture') else 'off'} · {asset_path(cfg.get('pfp_dir', 'profiles/pfp'))}"))
         print(rule())
-        print(f"  {paint('1', Palette.CLAY)}  rebuild xlsx from accounts")
+        print(f"  {paint('1', Palette.CLAY)}  view xlsx contents")
         print(f"  {paint('2', Palette.CLAY)}  merge xlsx files")
-        print(f"  {paint('3', Palette.CLAY)}  view or generate a 2fa code")
-        print(f"  {paint('4', Palette.CLAY)}  generate profile pictures")
-        print(f"  {paint('5', Palette.CLAY)}  public sms number")
+        print(f"  {paint('3', Palette.CLAY)}  generate a 2fa code")
+        print(f"  {paint('4', Palette.CLAY)}  public sms number")
         print(f"  {paint('0', Palette.CLAY)}  back")
         pick = ask("choose")
         if pick == "1":
@@ -2512,9 +2411,6 @@ def tools(cfg):
             totp_tool(cfg)
             press_enter()
         elif pick == "4":
-            make_avatars(cfg)
-            press_enter()
-        elif pick == "5":
             phone_inbox(cfg)
             press_enter()
         elif pick in ("0", "q", ""):
@@ -2553,7 +2449,6 @@ def settings(cfg):
         print(field("attempts per account", str(cfg.get("reuse_attempts", 2))))
         print(field("xlsx export", f"{'on' if cfg.get('xlsx', True) else 'off'} · {asset_path(cfg.get('xlsx_path', 'exports/accounts.xlsx'))}"))
         print(field("2fa secret gen", "on" if cfg.get("twofa_enroll") else "off"))
-        print(field("avatar png", "on" if cfg.get("profile_picture") else "off"))
         print(field("output", FOLDER_PATH))
         print(field("chrome", CHROME_BIN))
         print(field("driver", CHROMEDRIVER_PATH))
@@ -2569,7 +2464,6 @@ def settings(cfg):
         print(f"  {paint('6', Palette.CLAY)}  toggle xlsx export")
         print(f"  {paint('7', Palette.CLAY)}  change xlsx path")
         print(f"  {paint('8', Palette.CLAY)}  toggle 2fa enrollment")
-        print(f"  {paint('9', Palette.CLAY)}  toggle avatar generation")
         print(f"  {paint('c', Palette.CLAY)}  toggle confirm mode (landed / email otp)")
         print(f"  {paint('e', Palette.CLAY)}  cycle engine (auto / chrome / firefox)")
         print(f"  {paint('p', Palette.CLAY)}  clear chrome profile")
@@ -2604,9 +2498,6 @@ def settings(cfg):
         elif pick == "8":
             cfg["twofa_enroll"] = not bool(cfg.get("twofa_enroll"))
             print(f"  2fa enroll -> {paint('on' if cfg['twofa_enroll'] else 'off', Palette.BONE)}")
-        elif pick == "9":
-            cfg["profile_picture"] = not bool(cfg.get("profile_picture"))
-            print(f"  avatar png -> {paint('on' if cfg['profile_picture'] else 'off', Palette.BONE)}")
         elif pick in ("c", "C"):
             cfg["confirm_mode"] = "email" if cfg.get("confirm_mode", "landed") == "landed" else "landed"
             label = "landed (fast)" if cfg["confirm_mode"] == "landed" else "email otp"
@@ -2666,7 +2557,7 @@ def menu():
         print(f"  {paint('3', Palette.CLAY)}  accounts           {paint('view records and cookies', Palette.MUTED)}")
         print(f"  {paint('4', Palette.CLAY)}  settings           {paint('mail, otp, browser, xlsx', Palette.MUTED)}")
         print(f"  {paint('5', Palette.CLAY)}  test inbox         {paint('check the mail provider', Palette.MUTED)}")
-        print(f"  {paint('6', Palette.CLAY)}  tools              {paint('xlsx · 2fa · avatars · sms', Palette.MUTED)}")
+        print(f"  {paint('6', Palette.CLAY)}  tools              {paint('xlsx · 2fa · sms', Palette.MUTED)}")
         print(f"  {paint('0', Palette.CLAY)}  exit")
         choice = ask("\nselect")
         try:
@@ -2720,7 +2611,6 @@ def cli_main(argv=None):
     parser.add_argument("--no-xlsx", dest="xlsx", action="store_false", help="skip xlsx append")
     parser.add_argument("--xlsx-path", default="", help="workbook path")
     parser.add_argument("--2fa", dest="twofa", action="store_true", help="generate a 2fa secret per account")
-    parser.add_argument("--avatar", dest="avatar", action="store_true", help="generate a profile png per account")
     args = parser.parse_args(argv)
     cfg = load_config()
     if args.xlsx is not None:
@@ -2729,8 +2619,6 @@ def cli_main(argv=None):
         cfg["xlsx_path"] = args.xlsx_path
     if args.twofa:
         cfg["twofa_enroll"] = True
-    if args.avatar:
-        cfg["profile_picture"] = True
     if args.confirm_mode:
         cfg["confirm_mode"] = args.confirm_mode
     if args.engine:
