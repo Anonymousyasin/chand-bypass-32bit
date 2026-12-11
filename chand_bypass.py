@@ -2778,6 +2778,9 @@ def read_accounts():
     if not rows:
         return []
     header = [str(value).strip().lower() for value in rows[0]]
+    aliases = {"2fa key": "2fa", "cookie": "cookies", "cookie header": "cookies",
+               "password": "pass"}
+    header = [aliases.get(name, name) for name in header]
     records = []
     for row in rows[1:]:
         record = {}
