@@ -27,6 +27,25 @@ android {
         buildConfig true
     }
 
+    def releaseStoreFile = project.findProperty("storeFile")
+    def hasReleaseSigning = releaseStoreFile != null &&
+            project.file(releaseStoreFile).isFile()
+
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile project.file(releaseStoreFile)
+                storeType "PKCS12"
+                storePassword project.findProperty("storePassword")
+                keyAlias project.findProperty("keyAlias")
+                keyPassword project.findProperty("keyPassword")
+                enableV1Signing false
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix ".debug"
@@ -35,7 +54,9 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            signingConfig signingConfigs.debug
+            // CI provides the stable release keystore; local builds without it
+            // fall back to the debug key so they still install for testing.
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
         }
     }
 

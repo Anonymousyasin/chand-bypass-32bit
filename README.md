@@ -37,7 +37,7 @@ What is inside:
 
 The first engine start takes a few seconds. Both lanes create their own mail.tm inbox per attempt, start their own browser session and save each account immediately. `2FA` is generated for every account and stored in column 3; the current code is shown on the card.
 
-The APK is signed with the CI debug key so it can be sideloaded. If Android refuses to update an older build, uninstall the previous version first.
+Releases are signed with a stable project key stored in GitHub Actions secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), and CI refuses to publish an APK whose certificate does not match that key. Builds before `v2.2.2` used a per-run debug key, so installing `v2.2.2` over one of those requires a single uninstall. Every later build updates in place.
 
 ### Standalone behaviour
 
@@ -66,6 +66,8 @@ Local build (Linux/macOS, Android SDK 36, Python 3.11 on `PATH`):
 ```bash
 gradle -p apk assembleRelease -PversionName=2.0.0 -PversionCode=1
 ```
+
+A local release build without `-PstoreFile/-PstorePassword/-PkeyAlias/-PkeyPassword` is signed with the debug key and is only meant for testing. CI always passes the stable keystore and verifies the APK certificate before uploading it.
 
 The `stagePayload` Gradle task copies the repository-root `chand_bypass.py` into `apk/app/src/main/python` on every build, so the APK cannot ship a stale tool. The Java glue lives in `apk/app/src/main/java/com/chand/bypass32/` and the WebExtension in `apk/app/src/main/assets/ext/`.
 
