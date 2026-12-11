@@ -836,7 +836,7 @@ class MailTM:
                 if code and code not in _seen_codes:
                     _seen_codes.add(code)
                     return code
-            time.sleep(1.5)
+            time.sleep(0.5)
         return ""
 
 # ------------------------------------------------------------------ inboxes.com
@@ -888,7 +888,7 @@ class Inboxes:
                 if code and code not in _seen_codes:
                     _seen_codes.add(code)
                     return code
-            time.sleep(2)
+            time.sleep(0.5)
         return ""
 
 # ------------------------------------------------------------------ guerrilla
@@ -1001,7 +1001,7 @@ class IMAPMail:
                 box.logout()
             except Exception:
                 pass
-            time.sleep(3)
+            time.sleep(1)
         return ""
 
 # ------------------------------------------------------------------ webdriver
@@ -1156,20 +1156,20 @@ class _WD:
                 if session_dead(exc):
                     raise RuntimeError(f"browser session died: {str(exc)[:140]}") from exc
                 last = exc
-            time.sleep(0.35)
+            time.sleep(0.1)
         return None
 
     def _act(self, selector, action, using="css selector", tries=8, timeout=10):
         for _ in range(tries):
             element = self.find(selector, timeout=timeout, using=using)
             if not element:
-                time.sleep(0.4)
+                time.sleep(0.1)
                 continue
             try:
                 return action(element)
             except Exception as exc:
                 if "stale" in str(exc).lower() or "detached" in str(exc).lower():
-                    time.sleep(0.4)
+                    time.sleep(0.1)
                     continue
                 raise
         return None
@@ -1221,7 +1221,7 @@ class _WD:
                     last = exc
                     if "not interactable" not in str(exc).lower():
                         raise
-            time.sleep(0.4)
+            time.sleep(0.1)
         if last is not None:
             raise last
         return False
@@ -1242,7 +1242,7 @@ class _WD:
                     if "not interactable" in message or "stale" in message:
                         continue
                     raise
-            time.sleep(0.4)
+            time.sleep(0.1)
         if last is not None:
             raise last
         return False
@@ -2084,7 +2084,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                     wd._req("DELETE", wd._s("/cookie"), timeout=10)
                 except Exception:
                     pass
-            time.sleep(4)
+            time.sleep(1.5)
         if not form_ready:
             raise RuntimeError("registration form never rendered")
         fill_form(wd, first, last, mailbox.email, password, sex, dob)
@@ -2153,7 +2153,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                     uid = cookies["c_user"]
                     log(f"[+] uid {uid} confirmed")
                     return uid, "confirmed", cookies
-                time.sleep(2)
+                time.sleep(0.5)
             cookies = wd.cookie_dict()
             body = wd.body()
             if "incorrect" in body.lower() or "wrong" in body.lower():
@@ -2400,12 +2400,12 @@ def quick_create(cfg, target, shared_password=""):
                     created_total += 1
                 misses = 0
                 if made < target:
-                    time.sleep(random.uniform(4, 8))
+                    time.sleep(random.uniform(0.5, 1.5))
             else:
                 misses += 1
                 print(f"  {paint('miss', Palette.CLAY)} {paint('record logged', Palette.MUTED)}")
                 if made < target:
-                    wait = min(45, 8 * misses)
+                    wait = min(15, 2 * misses)
                     print(f"  {paint('backoff', Palette.MUTED)} {wait}s")
                     time.sleep(wait)
         except KeyboardInterrupt:
@@ -2414,7 +2414,7 @@ def quick_create(cfg, target, shared_password=""):
         except Exception as exc:
             misses += 1
             print(f"  {paint('error', Palette.CLAY)} {paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
-            time.sleep(min(30, 6 * misses))
+            time.sleep(min(10, 2 * misses))
     elapsed = max(1, round(time.time() - started))
     return {
         "made": made,

@@ -195,6 +195,7 @@ public class MainActivity extends Activity {
         stopButton.setText(getString(R.string.stop));
         setStatus("Starting Python and opening the registration page ...");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        RunService.start(getApplicationContext());
 
         new Thread(() -> {
             try {
@@ -266,6 +267,7 @@ public class MainActivity extends Activity {
         stopButton.setEnabled(false);
         stopButton.setText(getString(R.string.stop));
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        RunService.stop(getApplicationContext());
         JSONObject result = AppBridge.parse(json);
         if (result == null) {
             setStatus("Run finished");
@@ -291,8 +293,9 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("Run in progress")
-                .setMessage("An account is being created. Stop after the current attempt and exit?")
-                .setPositiveButton("Stop and exit", (dialog, which) -> {
+                .setMessage("An account is being created. It can keep running in the background.")
+                .setPositiveButton("Run in background", (dialog, which) -> moveTaskToBack(true))
+                .setNeutralButton("Stop and exit", (dialog, which) -> {
                     AppBridge.requestStop();
                     finish();
                 })

@@ -111,7 +111,7 @@ def _load_core():
 def run(count=1, password=""):
     _install_tee()
     try:
-        count = max(1, min(50, int(count)))
+        count = max(1, min(10000, int(count)))
         password = str(password or "")
         App.state("Warming up the embedded engine")
         os.environ["CHAND_HOME"] = str(App.storageRoot())
