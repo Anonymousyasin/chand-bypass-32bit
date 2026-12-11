@@ -260,16 +260,35 @@ def check_uids(path=""):
         return "no uids in " + path
     App.log("[*] uid check: %d uid(s) from %s\n" % (len(uids), path))
     counts = {"alive": 0, "dead": 0, "unknown": 0}
+    states = {}
     lines = []
     with ThreadPoolExecutor(max_workers=32) as pool:
         results = pool.map(_check_one, uids)
         for uid, state in zip(uids, results):
             counts[state] += 1
+            states[uid] = state
             line = "%-16s %s" % (uid, state)
             lines.append(line)
             App.log(line + "\n")
+    removed = 0
+    if counts["dead"]:
+        kept = [rows[0]]
+        for row in rows[1:]:
+            uid = str(row[column]).strip() if column < len(row) else ""
+            if uid and states.get(uid) == "dead":
+                removed += 1
+                continue
+            kept.append(row)
+        try:
+            core.xlsx_write(path, kept)
+            App.log("[*] removed %d dead row(s) from %s\n" % (removed, path))
+        except Exception as exc:
+            removed = 0
+            App.log("[!] could not update %s: %s\n" % (path, exc))
     summary = "alive %d · dead %d · unknown %d · total %d" % (
         counts["alive"], counts["dead"], counts["unknown"], len(uids))
+    if removed:
+        summary += " · removed %d dead row(s)" % removed
     App.log("[*] uid check done: %s\n" % summary)
     return summary + "\n\n" + "\n".join(lines)
 
