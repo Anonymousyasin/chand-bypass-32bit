@@ -28,4 +28,8 @@
     <string name="source">Source and docs on GitHub</string>
     <string name="footnote">One artifact only: exports/accounts.xlsx, four columns (uid, pass, 2fa key, full cookie). Mail provider: mail.tm.</string>
     <string name="detail_empty">No account yet.</string>
+    <string name="checker_label">UID CHECKER</string>
+    <string name="checker_hint">/sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx</string>
+    <string name="checker_button">Check UIDs</string>
+    <string name="checker_idle">Paste a workbook path, then check which uids are alive or dead.</string>
 </resources>

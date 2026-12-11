@@ -149,3 +149,85 @@ def run(count=1, password=""):
         text = traceback.format_exc()
         App.log(text)
         App.finished(json.dumps({"error": text.strip().splitlines()[-1][:300]}))
+
+
+# ------------------------------------------------------------------ uid checker
+_DEAD_MARKERS = (
+    "content isn't available",
+    "content isn’t available",
+    "this page isn't available",
+    "this page can't be displayed",
+    "the link you followed may be broken",
+    "page not found",
+    "user not found",
+    "we couldn't find",
+)
+
+
+def _check_one(uid):
+    import re
+    import urllib.error
+    import urllib.request
+    url = "https://www.facebook.com/profile.php?id=" + str(uid)
+    request = urllib.request.Request(url, headers={
+        "User-Agent": ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"),
+        "Accept-Language": "en-US,en;q=0.9",
+    })
+    final = url
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            final = str(response.geturl() or url)
+            body = response.read(600000).decode("utf-8", "ignore")
+    except urllib.error.HTTPError as exc:
+        body = exc.read(600000).decode("utf-8", "ignore")
+    except Exception:
+        return "unknown"
+    low = body.lower()
+    if any(marker in low for marker in _DEAD_MARKERS):
+        return "dead"
+    if "login" in final.lower() or "checkpoint" in final.lower():
+        return "unknown"
+    title = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
+    text = (title.group(1).strip().lower() if title else "")
+    if text and "facebook" not in text and "log in" not in text:
+        return "alive"
+    return "unknown"
+
+
+def check_uids(path=""):
+    _install_tee()
+    from concurrent.futures import ThreadPoolExecutor
+    core = _load_core()
+    path = str(path or "").strip() or str(App.workbookPath())
+    rows = core.xlsx_read(path)
+    if not rows:
+        App.log("[!] uid check: no rows in %s\n" % path)
+        return "no rows in " + path
+    header = [str(value).strip().lower() for value in rows[0]]
+    column = header.index("uid") if "uid" in header else 0
+    uids = []
+    seen = set()
+    for row in rows[1:]:
+        if column < len(row):
+            uid = str(row[column]).strip()
+            if uid and uid not in seen:
+                seen.add(uid)
+                uids.append(uid)
+    if not uids:
+        App.log("[!] uid check: no uid column values in %s\n" % path)
+        return "no uids in " + path
+    App.log("[*] uid check: %d uid(s) from %s\n" % (len(uids), path))
+    counts = {"alive": 0, "dead": 0, "unknown": 0}
+    lines = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = pool.map(_check_one, uids)
+        for uid, state in zip(uids, results):
+            counts[state] += 1
+            line = "%-16s %s" % (uid, state)
+            lines.append(line)
+            App.log(line + "\n")
+    summary = "alive %d · dead %d · unknown %d · total %d" % (
+        counts["alive"], counts["dead"], counts["unknown"], len(uids))
+    App.log("[*] uid check done: %s\n" % summary)
+    return summary + "\n\n" + "\n".join(lines)

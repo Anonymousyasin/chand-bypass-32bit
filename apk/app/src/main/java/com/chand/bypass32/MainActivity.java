@@ -49,6 +49,9 @@ public class MainActivity extends Activity {
     private TextView codeLine;
     private TextView cookieLine;
     private TextView xlsxLine;
+    private EditText checkField;
+    private Button checkButton;
+    private TextView checkView;
     private GeckoView engineView;
 
     @Override
@@ -74,6 +77,9 @@ public class MainActivity extends Activity {
         codeLine = findViewById(R.id.code_line);
         cookieLine = findViewById(R.id.cookie_line);
         xlsxLine = findViewById(R.id.xlsx_line);
+        checkField = findViewById(R.id.check_field);
+        checkButton = findViewById(R.id.btn_check);
+        checkView = findViewById(R.id.check_view);
         engineView = findViewById(R.id.engine_view);
 
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
@@ -86,6 +92,7 @@ public class MainActivity extends Activity {
             stopButton.setText("Stopping");
         });
         storageButton.setOnClickListener(v -> requestStorageAccess());
+        checkButton.setOnClickListener(v -> checkUids());
         findViewById(R.id.btn_folder).setOnClickListener(v ->
                 copyToClipboard("chand folder", AppBridge.storageRoot()));
         findViewById(R.id.btn_workbook).setOnClickListener(v ->
@@ -113,7 +120,42 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private void checkUids() {
+        if (AppBridge.isRunning()) {
+            toast("Wait for the account run to finish");
+            return;
+        }
+        String path = checkField.getText().toString().trim();
+        if (path.isEmpty()) {
+            path = AppBridge.workbookPath();
+        }
+        final String target = path;
+        checkButton.setEnabled(false);
+        checkButton.setText("Checking ...");
+        checkView.setText("Reading " + target);
+        new Thread(() -> {
+            String result;
+            try {
+                ensurePython(getApplicationContext());
+                result = String.valueOf(Python.getInstance()
+                        .getModule("chand_android")
+                        .callAttr("check_uids", target));
+            } catch (Throwable error) {
+                result = "check failed: " + error;
+            }
+            final String output = result;
+            runOnUiThread(() -> {
+                checkView.setText(output);
+                checkButton.setEnabled(true);
+                checkButton.setText(getString(R.string.checker_button));
+            });
+        }, "chand-uid-check").start();
+    }
+
     private void updateStorageUi() {
+        if (checkField != null && checkField.getText().toString().trim().isEmpty()) {
+            checkField.setText(AppBridge.workbookPath());
+        }
         boolean external = AppBridge.externalStorageGranted();
         if (external) {
             storageLine.setText(getString(R.string.storage_external)

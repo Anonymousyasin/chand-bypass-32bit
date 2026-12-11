@@ -141,7 +141,7 @@
                     android:imeOptions="actionDone"
                     android:importantForAutofill="no"
                     android:inputType="number"
-                    android:maxLength="2"
+                    android:maxLength="5"
                     android:paddingStart="8dp"
                     android:paddingEnd="8dp"
                     android:selectAllOnFocus="true"
@@ -374,6 +374,64 @@
                 android:textIsSelectable="true"
                 android:textSize="11sp" />
         </ScrollView>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.1"
+                android:text="@string/checker_label"
+                android:textColor="@color/ember"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/check_field"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_input"
+                android:hint="@string/checker_hint"
+                android:importantForAutofill="no"
+                android:inputType="textUri"
+                android:maxLines="1"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:singleLine="true"
+                android:textColor="@color/bone"
+                android:textColorHint="@color/muted"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_check"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="10dp"
+                android:backgroundTint="@color/panel"
+                android:text="@string/checker_button"
+                android:textAllCaps="false"
+                android:textColor="@color/ember"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/check_view"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:fontFamily="monospace"
+                android:lineSpacingExtra="1dp"
+                android:text="@string/checker_idle"
+                android:textColor="@color/bone"
+                android:textIsSelectable="true"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/btn_folder"
