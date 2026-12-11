@@ -45,6 +45,7 @@ public final class ChandBrowser {
     private static volatile boolean installStarted = false;
     private static volatile boolean sessionOpen = false;
     private static volatile boolean crashed = false;
+    private static volatile boolean pageStarted = false;
     private static volatile CountDownLatch readyLatch = new CountDownLatch(1);
 
     private ChandBrowser() {
@@ -132,6 +133,16 @@ public final class ChandBrowser {
                 if (url != null && !url.isEmpty()) {
                     currentUrl = url;
                 }
+            }
+        });
+        fresh.setProgressDelegate(new GeckoSession.ProgressDelegate() {
+            @Override
+            public void onPageStart(GeckoSession progressSession, String url) {
+                pageStarted = true;
+            }
+
+            @Override
+            public void onPageStop(GeckoSession progressSession, boolean success) {
             }
         });
         if (runtime == null) {
@@ -239,15 +250,51 @@ public final class ChandBrowser {
         if (url == null || url.isEmpty()) {
             return;
         }
-        currentUrl = url;
         MAIN.post(() -> {
             try {
                 ensureSessionOnMain();
                 if (session != null) {
+                    session.setActive(true);
+                    pageStarted = false;
+                    currentUrl = url;
                     session.loadUri(url);
+                    retryLoad(0);
                 }
             } catch (Throwable error) {
                 AppBridge.log("[!] navigate failed: " + error + "\n");
+            }
+        });
+    }
+
+    private static void retryLoad(int tries) {
+        if (tries >= 6) {
+            return;
+        }
+        MAIN.postDelayed(() -> {
+            if (pageStarted || session == null) {
+                return;
+            }
+            try {
+                session.setActive(true);
+                session.loadUri(currentUrl);
+                AppBridge.log("[!] load did not start, retrying (" + (tries + 1) + ")\n");
+            } catch (Throwable ignored) {
+            }
+            retryLoad(tries + 1);
+        }, 3500);
+    }
+
+    /** Re-assert the session while the app is backgrounded so loads keep running. */
+    public static void keepActive() {
+        MAIN.post(() -> {
+            try {
+                if (session != null && sessionOpen && !crashed) {
+                    session.setActive(true);
+                    if (geckoView != null && geckoView.getSession() != session) {
+                        geckoView.setSession(session);
+                    }
+                }
+            } catch (Throwable ignored) {
             }
         });
     }
@@ -260,19 +307,19 @@ public final class ChandBrowser {
         clearCookiesBlocking();
     }
 
-    /** Navigate to a blank page, make sure a live session exists, then wipe cookies. */
+    /** Make sure a live session exists, then wipe cookies before the next account. */
     public static void reset() {
         final CountDownLatch done = new CountDownLatch(1);
         MAIN.post(() -> {
             try {
                 ensureSessionOnMain();
                 if (session != null) {
-                    session.loadUri("about:blank");
+                    session.setActive(true);
                 }
             } catch (Throwable error) {
-                AppBridge.log("[!] reset navigation failed: " + error + "\n");
+                AppBridge.log("[!] reset failed: " + error + "\n");
             }
-            MAIN.postDelayed(() -> clearCookiesOnMain(done), 140);
+            clearCookiesOnMain(done);
         });
         try {
             done.await(6, TimeUnit.SECONDS);

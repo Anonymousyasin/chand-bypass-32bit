@@ -10,6 +10,8 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -31,6 +33,16 @@ import org.mozilla.geckoview.GeckoView;
 public class MainActivity extends Activity {
 
     private static final int REQUEST_WRITE_STORAGE = 4101;
+    private final Handler keepHandler = new Handler(Looper.getMainLooper());
+    private final Runnable keepTick = new Runnable() {
+        @Override
+        public void run() {
+            if (AppBridge.isRunning()) {
+                ChandBrowser.keepActive();
+                keepHandler.postDelayed(this, 2000);
+            }
+        }
+    };
 
     private TextView statusLine;
     private TextView storageLine;
@@ -109,9 +121,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        keepHandler.removeCallbacks(keepTick);
         AppBridge.init(getApplicationContext());
         AppBridge.attach(this);
         updateStorageUi();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        keepHandler.removeCallbacks(keepTick);
+        if (AppBridge.isRunning()) {
+            keepHandler.postDelayed(keepTick, 500);
+        }
     }
 
     @Override
