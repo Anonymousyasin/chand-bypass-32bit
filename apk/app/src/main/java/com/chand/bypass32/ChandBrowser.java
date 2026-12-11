@@ -12,7 +12,6 @@ import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 import org.mozilla.geckoview.GeckoView;
-import org.mozilla.geckoview.StorageController;
 import org.mozilla.geckoview.WebExtension;
 
 import java.util.Collection;
@@ -24,8 +23,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Turns GeckoView plus the bundled WebExtension into a small, WebDriver-shaped
- * command pipe. The Python tool only ever sees JSON in and JSON out.
+ * Turns GeckoView plus the bundled WebExtension into small, WebDriver-shaped
+ * command pipes. One GeckoSession (and one bridge port) exists per platform
+ * lane, so Facebook and Instagram can run at the same time.
  */
 public final class ChandBrowser {
 
@@ -36,6 +36,7 @@ public final class ChandBrowser {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AtomicInteger SEQ = new AtomicInteger(1);
     private static final Map<Integer, Pending> PENDING = new ConcurrentHashMap<>();
+    private static final Map<String, Lane> LANES = new ConcurrentHashMap<>();
     private static final AtomicInteger UA_TURN = new AtomicInteger(0);
     private static final String[] DESKTOP_UAS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0",
@@ -46,28 +47,116 @@ public final class ChandBrowser {
     };
 
     private static GeckoRuntime runtime;
-    private static GeckoSession session;
-    private static GeckoView geckoView;
-    private static volatile WebExtension.Port port;
-    private static volatile String currentUrl = "about:blank";
+    private static final Map<String, GeckoView> VIEWS = new ConcurrentHashMap<>();
+    private static volatile WebExtension extension;
+    private static volatile WebExtension.Port controlPort;
+    private static volatile CountDownLatch controlLatch = new CountDownLatch(1);
     private static volatile boolean installStarted = false;
-    private static volatile boolean sessionOpen = false;
-    private static volatile boolean crashed = false;
-    private static volatile boolean pageStarted = false;
-    private static volatile CountDownLatch readyLatch = new CountDownLatch(1);
 
     private ChandBrowser() {
     }
 
+    private static final class Lane {
+        final String key;
+        volatile GeckoSession session;
+        volatile boolean open = false;
+        volatile boolean crashed = false;
+        volatile String url = "about:blank";
+        volatile WebExtension.Port port;
+        volatile CountDownLatch portLatch = new CountDownLatch(1);
+        volatile boolean pageStarted = false;
+
+        Lane(String key) {
+            this.key = key;
+        }
+    }
+
     private static final class Pending {
+        final String lane;
         final CountDownLatch latch = new CountDownLatch(1);
         volatile Object response;
         volatile String error;
+
+        Pending(String lane) {
+            this.lane = lane;
+        }
     }
 
-    public static void attach(Activity activity, GeckoView view) {
+    private static final WebExtension.MessageDelegate BACKGROUND_DELEGATE =
+            new WebExtension.MessageDelegate() {
+                @Override
+                public void onConnect(WebExtension.Port connected) {
+                    if (connected == null || connected.sender == null
+                            || connected.sender.session != null) {
+                        return;
+                    }
+                    controlPort = connected;
+                    controlLatch.countDown();
+                    connected.setDelegate(new WebExtension.PortDelegate() {
+                        @Override
+                        public void onPortMessage(Object message, WebExtension.Port source) {
+                            finishPortMessage(message);
+                        }
+
+                        @Override
+                        public void onDisconnect(WebExtension.Port source) {
+                            if (controlPort == source) {
+                                controlPort = null;
+                                controlLatch = new CountDownLatch(1);
+                            }
+                            failPending(null);
+                            AppBridge.log("[!] extension control bridge disconnected\n");
+                        }
+                    });
+                    AppBridge.state("Embedded engine ready");
+                    AppBridge.log("[*] engine ready\n");
+                }
+            };
+
+    private static final WebExtension.MessageDelegate PAGE_DELEGATE =
+            new WebExtension.MessageDelegate() {
+                @Override
+                public void onConnect(WebExtension.Port connected) {
+                    if (connected == null || connected.sender == null
+                            || connected.sender.session == null) {
+                        return;
+                    }
+                    final Lane lane = laneForSession(connected.sender.session);
+                    if (lane == null) {
+                        return;
+                    }
+                    lane.port = connected;
+                    lane.portLatch.countDown();
+                    connected.setDelegate(new WebExtension.PortDelegate() {
+                        @Override
+                        public void onPortMessage(Object message, WebExtension.Port source) {
+                            finishPortMessage(message);
+                        }
+
+                        @Override
+                        public void onDisconnect(WebExtension.Port source) {
+                            if (lane.port == source) {
+                                lane.port = null;
+                                lane.portLatch = new CountDownLatch(1);
+                            }
+                            failPending(lane.key);
+                        }
+                    });
+                }
+            };
+
+    public static void attach(Activity activity, GeckoView facebookView) {
+        attach(activity, facebookView, null);
+    }
+
+    public static void attach(Activity activity, GeckoView facebookView, GeckoView instagramView) {
         final Context app = activity.getApplicationContext();
-        geckoView = view;
+        if (facebookView != null) {
+            VIEWS.put("fb", facebookView);
+        }
+        if (instagramView != null) {
+            VIEWS.put("ig", instagramView);
+        }
         MAIN.post(() -> {
             try {
                 if (runtime == null) {
@@ -80,9 +169,15 @@ public final class ChandBrowser {
                             .build();
                     runtime = GeckoRuntime.create(app, settings);
                 }
-                ensureSessionOnMain();
-                if (view != null && session != null && view.getSession() != session) {
-                    view.setSession(session);
+                Lane facebook = ensureLaneOnMain("fb");
+                if (facebookView != null && facebook.session != null
+                        && facebookView.getSession() != facebook.session) {
+                    facebookView.setSession(facebook.session);
+                }
+                Lane instagram = LANES.get("ig");
+                if (instagramView != null && instagram != null && instagram.session != null
+                        && instagramView.getSession() != instagram.session) {
+                    instagramView.setSession(instagram.session);
                 }
                 installExtension();
             } catch (Throwable error) {
@@ -91,24 +186,51 @@ public final class ChandBrowser {
         });
     }
 
-    private static void ensureSessionOnMain() {
-        if (session != null && sessionOpen && !crashed) {
+    private static Lane laneForSession(GeckoSession target) {
+        for (Lane lane : LANES.values()) {
+            if (lane.session == target) {
+                return lane;
+            }
+        }
+        return null;
+    }
+
+    private static Lane ensureLaneOnMain(String key) {
+        Lane lane = LANES.get(key);
+        if (lane == null) {
+            lane = new Lane(key);
+            Lane existing = LANES.putIfAbsent(key, lane);
+            if (existing != null) {
+                lane = existing;
+            }
+        }
+        ensureSessionOnMain(lane);
+        return lane;
+    }
+
+    private static void ensureSessionOnMain(Lane lane) {
+        if (runtime == null) {
+            throw new RuntimeException("GeckoRuntime not ready");
+        }
+        if (lane.session != null && lane.open && !lane.crashed) {
             return;
         }
         try {
-            if (session != null) {
+            if (lane.session != null) {
                 try {
-                    session.setActive(false);
+                    lane.session.setActive(false);
                 } catch (Throwable ignored) {
                 }
                 try {
-                    session.close();
+                    lane.session.close();
                 } catch (Throwable ignored) {
                 }
             }
         } finally {
-            session = null;
-            sessionOpen = false;
+            lane.session = null;
+            lane.open = false;
+            lane.port = null;
+            lane.portLatch = new CountDownLatch(1);
         }
 
         GeckoSessionSettings settings = new GeckoSessionSettings.Builder()
@@ -121,15 +243,19 @@ public final class ChandBrowser {
         fresh.setContentDelegate(new GeckoSession.ContentDelegate() {
             @Override
             public void onCrash(GeckoSession crashedSession) {
-                crashed = true;
-                sessionOpen = false;
-                AppBridge.log("[!] browser content process crashed\n");
+                lane.crashed = true;
+                lane.open = false;
+                lane.port = null;
+                lane.portLatch = new CountDownLatch(1);
+                AppBridge.log("[!] browser content process crashed (" + lane.key + ")\n");
             }
 
             @Override
             public void onKill(GeckoSession killedSession) {
-                crashed = true;
-                sessionOpen = false;
+                lane.crashed = true;
+                lane.open = false;
+                lane.port = null;
+                lane.portLatch = new CountDownLatch(1);
             }
         });
         fresh.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
@@ -140,37 +266,35 @@ public final class ChandBrowser {
                     List<GeckoSession.PermissionDelegate.ContentPermission> permissions,
                     Boolean hasUserGesture) {
                 if (url != null && !url.isEmpty()) {
-                    currentUrl = url;
+                    lane.url = url;
                 }
             }
         });
         fresh.setProgressDelegate(new GeckoSession.ProgressDelegate() {
             @Override
             public void onPageStart(GeckoSession progressSession, String url) {
-                pageStarted = true;
+                lane.pageStarted = true;
             }
 
             @Override
             public void onPageStop(GeckoSession progressSession, boolean success) {
             }
         });
-        if (runtime == null) {
-            throw new RuntimeException("GeckoRuntime not ready");
-        }
         fresh.open(runtime);
         fresh.setActive(true);
-        session = fresh;
-        sessionOpen = true;
-        crashed = false;
-        currentUrl = "about:blank";
-        if (geckoView != null && geckoView.getSession() != fresh) {
-            geckoView.setSession(fresh);
-        }
         try {
-            runtime.getWebExtensionController().setTabActive(fresh, true);
-        } catch (Throwable error) {
-            AppBridge.log("[!] tab registration failed: " + error + "\n");
+            fresh.setPriorityHint(GeckoSession.PRIORITY_HIGH);
+        } catch (Throwable ignored) {
         }
+        lane.session = fresh;
+        lane.open = true;
+        lane.crashed = false;
+        lane.url = "about:blank";
+        GeckoView view = VIEWS.get(lane.key);
+        if (view != null && view.getSession() != fresh) {
+            view.setSession(fresh);
+        }
+        bindSessionToExtension(lane);
     }
 
     private static void installExtension() {
@@ -180,20 +304,17 @@ public final class ChandBrowser {
         installStarted = true;
         runtime.getWebExtensionController()
                 .ensureBuiltIn(EXT_URI, EXT_ID)
-                .accept(extension -> {
-                    if (extension == null) {
+                .accept(installed -> {
+                    if (installed == null) {
                         installStarted = false;
                         AppBridge.log("[!] extension install returned null\n");
                         return;
                     }
-                    extension.setMessageDelegate(new WebExtension.MessageDelegate() {
-                        @Override
-                        public void onConnect(WebExtension.Port connected) {
-                            bindPort(connected);
-                        }
-                    }, NATIVE_APP);
-                    AppBridge.state("Embedded engine ready");
-                    AppBridge.log("[*] engine ready\n");
+                    extension = installed;
+                    installed.setMessageDelegate(BACKGROUND_DELEGATE, NATIVE_APP);
+                    for (Lane lane : LANES.values()) {
+                        bindSessionToExtension(lane);
+                    }
                 }, error -> {
                     installStarted = false;
                     AppBridge.log("[!] extension install failed: " + error + "\n");
@@ -201,146 +322,169 @@ public final class ChandBrowser {
                 });
     }
 
-    private static void bindPort(WebExtension.Port connected) {
-        port = connected;
-        readyLatch.countDown();
-        connected.setDelegate(new WebExtension.PortDelegate() {
-            @Override
-            public void onPortMessage(Object message, WebExtension.Port source) {
-                if (!(message instanceof JSONObject)) {
-                    return;
-                }
-                JSONObject payload = (JSONObject) message;
-                int id = payload.optInt("id", -1);
-                Pending pending = PENDING.remove(id);
-                if (pending == null) {
-                    return;
-                }
-                pending.response = payload.opt("value");
-                if (!payload.optBoolean("ok", true)) {
-                    pending.error = payload.optString("error", "engine command failed");
-                }
-                pending.latch.countDown();
-            }
-
-            @Override
-            public void onDisconnect(WebExtension.Port source) {
-                if (port != source) {
-                    return;
-                }
-                port = null;
-                readyLatch = new CountDownLatch(1);
-                PENDING.forEach((id, pending) -> {
-                    pending.error = "extension bridge disconnected";
-                    pending.latch.countDown();
-                });
-                PENDING.clear();
-                AppBridge.log("[!] extension bridge disconnected\n");
+    private static void bindSessionToExtension(Lane lane) {
+        WebExtension active = extension;
+        GeckoSession session = lane.session;
+        if (active == null || session == null || !lane.open) {
+            return;
+        }
+        MAIN.post(() -> {
+            try {
+                session.getWebExtensionController()
+                        .setMessageDelegate(active, PAGE_DELEGATE, NATIVE_APP);
+                runtime.getWebExtensionController().setTabActive(session, true);
+            } catch (Throwable error) {
+                AppBridge.log("[!] lane " + lane.key + " registration failed: " + error + "\n");
             }
         });
-        AppBridge.log("[*] extension bridge connected\n");
     }
 
     public static boolean awaitReady(long timeoutMs) {
         try {
-            CountDownLatch latch = readyLatch;
-            return latch.await(timeoutMs, TimeUnit.MILLISECONDS) && port != null;
+            CountDownLatch latch = controlLatch;
+            return latch.await(timeoutMs, TimeUnit.MILLISECONDS) && controlPort != null;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             return false;
         }
     }
 
-    public static boolean alive() {
-        return runtime != null && session != null && sessionOpen && !crashed && port != null;
+    public static boolean alive(String laneKey) {
+        Lane lane = lane(laneKey);
+        return runtime != null && controlPort != null && lane != null && lane.session != null
+                && lane.open && !lane.crashed;
     }
 
-    public static void navigate(String url) {
+    public static boolean alive() {
+        return alive("fb");
+    }
+
+    private static Lane lane(String key) {
+        return LANES.get(key == null || key.isEmpty() ? "fb" : key);
+    }
+
+    public static void navigate(String laneKey, String url) {
         if (url == null || url.isEmpty()) {
+            return;
+        }
+        final Lane lane = lane(laneKey);
+        if (lane == null) {
             return;
         }
         MAIN.post(() -> {
             try {
-                ensureSessionOnMain();
-                if (session != null) {
-                    session.setActive(true);
-                    pageStarted = false;
-                    currentUrl = url;
-                    session.loadUri(url);
-                    retryLoad(0);
+                ensureSessionOnMain(lane);
+                if (lane.session == null) {
+                    return;
                 }
+                lane.port = null;
+                lane.portLatch = new CountDownLatch(1);
+                lane.pageStarted = false;
+                lane.url = url;
+                lane.session.setActive(true);
+                lane.session.loadUri(url);
+                retryLoad(lane, 0);
             } catch (Throwable error) {
-                AppBridge.log("[!] navigate failed: " + error + "\n");
+                AppBridge.log("[!] navigate failed (" + lane.key + "): " + error + "\n");
             }
         });
     }
 
-    private static void retryLoad(int tries) {
+    private static void retryLoad(Lane lane, int tries) {
         if (tries >= 6) {
             return;
         }
         MAIN.postDelayed(() -> {
-            if (pageStarted || session == null) {
+            if (lane.pageStarted || lane.session == null) {
                 return;
             }
             try {
-                session.setActive(true);
-                session.loadUri(currentUrl);
-                AppBridge.log("[!] load did not start, retrying (" + (tries + 1) + ")\n");
+                lane.session.setActive(true);
+                lane.session.loadUri(lane.url);
+                AppBridge.log("[!] load did not start (" + lane.key + "), retrying ("
+                        + (tries + 1) + ")\n");
             } catch (Throwable ignored) {
             }
-            retryLoad(tries + 1);
+            retryLoad(lane, tries + 1);
         }, 3500);
     }
 
-    /** Re-assert the session while the app is backgrounded so loads keep running. */
+    /** Re-assert both sessions while the app is backgrounded so loads keep running. */
     public static void keepActive() {
         MAIN.post(() -> {
-            try {
-                if (session != null && sessionOpen && !crashed) {
-                    session.setActive(true);
-                    if (geckoView != null && geckoView.getSession() != session) {
-                        geckoView.setSession(session);
+            for (Lane lane : LANES.values()) {
+                try {
+                    if (lane.session != null && lane.open && !lane.crashed) {
+                        lane.session.setActive(true);
+                        GeckoView view = VIEWS.get(lane.key);
+                        if (view != null && view.getSession() != lane.session) {
+                            view.setSession(lane.session);
+                        }
                     }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
         });
+    }
+
+    public static String url(String laneKey) {
+        Lane lane = lane(laneKey);
+        return lane == null ? "" : lane.url;
     }
 
     public static String url() {
-        return currentUrl;
+        return url("fb");
     }
 
-    public static void clearCookies() {
-        clearCookiesBlocking();
-    }
-
-    /** Make sure a live session exists, then wipe cookies before the next account. */
-    public static void reset() {
-        final CountDownLatch done = new CountDownLatch(1);
-        MAIN.post(() -> {
-            try {
-                ensureSessionOnMain();
-                if (session != null) {
-                    session.setActive(true);
-                    session.getSettings().setUserAgentOverride(
-                            DESKTOP_UAS[Math.abs(UA_TURN.getAndIncrement()) % DESKTOP_UAS.length]);
-                }
-            } catch (Throwable error) {
-                AppBridge.log("[!] reset failed: " + error + "\n");
-            }
-            clearCookiesOnMain(done);
-        });
+    public static void clearCookies(String laneKey) {
+        String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
         try {
-            done.await(6, TimeUnit.SECONDS);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
+            JSONObject payload = new JSONObject();
+            payload.put("lane", key);
+            command(controlPort, "clear", null, payload, 30000, key);
+        } catch (Throwable error) {
+            AppBridge.log("[!] cookie clear failed (" + key + "): " + error + "\n");
         }
     }
 
-    public static String cookies() {
-        Object value = command(null, "cookies", 30000);
+    public static void clearCookies() {
+        clearCookies("fb");
+    }
+
+    /** Rotate the lane user-agent and wipe only that platform's cookies. */
+    public static void reset(String laneKey) {
+        final String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
+        final Lane lane = lane(key);
+        if (lane == null) {
+            return;
+        }
+        MAIN.post(() -> {
+            try {
+                ensureSessionOnMain(lane);
+                if (lane.session != null) {
+                    lane.session.setActive(true);
+                    lane.session.getSettings().setUserAgentOverride(
+                            DESKTOP_UAS[Math.abs(UA_TURN.getAndIncrement()) % DESKTOP_UAS.length]);
+                }
+            } catch (Throwable error) {
+                AppBridge.log("[!] reset failed (" + key + "): " + error + "\n");
+            }
+        });
+        clearCookies(key);
+    }
+
+    public static void reset() {
+        reset("fb");
+    }
+
+    public static String cookies(String laneKey) {
+        String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("lane", key);
+        } catch (Exception ignored) {
+        }
+        Object value = command(controlPort, "cookies", null, payload, 30000, key);
         if (value == null || value == JSONObject.NULL) {
             return "[]";
         }
@@ -354,17 +498,37 @@ public final class ChandBrowser {
         return text.startsWith("[") ? text : "[]";
     }
 
+    public static String cookies() {
+        return cookies("fb");
+    }
+
     /** Ask the extension what it can see; surfaced in the app log while testing. */
     public static String diag() {
-        Object value = command(null, "diag", 20000);
+        JSONObject payload = new JSONObject();
+        JSONArray lanes = new JSONArray();
+        try {
+            for (Lane lane : LANES.values()) {
+                JSONObject item = new JSONObject();
+                item.put("key", lane.key);
+                item.put("url", lane.url);
+                item.put("open", lane.open);
+                item.put("port", lane.port != null);
+                lanes.put(item);
+            }
+            payload.put("lanes", lanes);
+        } catch (Exception ignored) {
+        }
+        Object value = command(controlPort, "diag", null, payload, 15000, null);
         return jsonText(value);
     }
 
-    public static String exec(String code, String argsJson, long timeoutMs) {
-        return exec(code, argsJson, timeoutMs, false);
+    public static String exec(String laneKey, String code, String argsJson, long timeoutMs) {
+        return exec(laneKey, code, argsJson, timeoutMs, false);
     }
 
-    public static String exec(String code, String argsJson, long timeoutMs, boolean async) {
+    public static String exec(String laneKey, String code, String argsJson,
+                              long timeoutMs, boolean async) {
+        final String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
         String args = (argsJson == null || argsJson.trim().isEmpty()) ? "[]" : argsJson;
         String wrapped;
         if (async) {
@@ -380,49 +544,93 @@ public final class ChandBrowser {
         } catch (Exception error) {
             throw new RuntimeException("bad script payload");
         }
-        Object value = command(payload, "exec", Math.max(1000, timeoutMs));
+        long waitMs = Math.min(Math.max(4000, timeoutMs), 30000);
+        WebExtension.Port pagePort = portForLane(key, waitMs);
+        if (pagePort != null) {
+            Object value = command(pagePort, "exec", wrapped, payload, timeoutMs, key);
+            return jsonText(value);
+        }
+        // Fallback: the background page targets the lane tab by URL.
+        Object value = command(controlPort, "exec", wrapped, payload, timeoutMs, key);
         return jsonText(value);
     }
 
-    private static void clearCookiesBlocking() {
-        final CountDownLatch done = new CountDownLatch(1);
-        MAIN.post(() -> clearCookiesOnMain(done));
+    public static String exec(String code, String argsJson, long timeoutMs) {
+        return exec("fb", code, argsJson, timeoutMs, false);
+    }
+
+    public static String exec(String code, String argsJson, long timeoutMs, boolean async) {
+        return exec("fb", code, argsJson, timeoutMs, async);
+    }
+
+    private static WebExtension.Port portForLane(String key, long timeoutMs) {
+        Lane lane = lane(key);
+        if (lane == null) {
+            throw new RuntimeException("unknown lane: " + key);
+        }
+        if (lane.port != null) {
+            return lane.port;
+        }
         try {
-            done.await(5, TimeUnit.SECONDS);
+            CountDownLatch latch = lane.portLatch;
+            latch.await(Math.max(1000, timeoutMs), TimeUnit.MILLISECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
+            throw new RuntimeException("engine interrupted");
         }
+        return lane.port;
     }
 
-    private static void clearCookiesOnMain(CountDownLatch done) {
-        try {
-            GeckoRuntime active = runtime;
-            if (active == null) {
-                done.countDown();
-                return;
+    private static void finishPortMessage(Object message) {
+        if (!(message instanceof JSONObject)) {
+            return;
+        }
+        JSONObject payload = (JSONObject) message;
+        int id = payload.optInt("id", -1);
+        Pending pending = PENDING.remove(id);
+        if (pending == null) {
+            return;
+        }
+        pending.response = payload.opt("value");
+        if (!payload.optBoolean("ok", true)) {
+            pending.error = payload.optString("error", "engine command failed");
+        }
+        pending.latch.countDown();
+    }
+
+    private static void failPending(String laneKey) {
+        PENDING.forEach((id, pending) -> {
+            if (laneKey == null || laneKey.equals(pending.lane)) {
+                PENDING.remove(id);
+                pending.error = "extension bridge disconnected";
+                pending.latch.countDown();
             }
-            active.getStorageController()
-                    .clearData(StorageController.ClearFlags.COOKIES)
-                    .accept(value -> done.countDown(), error -> done.countDown());
-        } catch (Throwable error) {
-            done.countDown();
-        }
+        });
     }
 
-    private static Object command(JSONObject payload, String op, long timeoutMs) {
-        WebExtension.Port active = port;
+    private static Object command(WebExtension.Port target, String op, String code,
+                                  JSONObject payload, long timeoutMs, String laneKey) {
+        WebExtension.Port active = target;
         if (active == null) {
             throw new RuntimeException("browser engine is not ready");
         }
-        int id = SEQ.incrementAndGet();
-        Pending pending = new Pending();
+        final int id = SEQ.incrementAndGet();
+        Pending pending = new Pending(laneKey);
         PENDING.put(id, pending);
         JSONObject message = new JSONObject();
         try {
             message.put("id", id);
             message.put("op", op);
-            if (payload != null && payload.has("code")) {
-                message.put("code", payload.get("code"));
+            if (laneKey != null) {
+                message.put("lane", laneKey);
+            }
+            if (payload != null) {
+                if (payload.has("lane") && laneKey == null) {
+                    message.put("lane", payload.get("lane"));
+                }
+                if (payload.has("code")) {
+                    message.put("code", payload.get("code"));
+                }
             }
         } catch (Exception error) {
             PENDING.remove(id);

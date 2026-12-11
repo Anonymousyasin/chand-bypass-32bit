@@ -52,15 +52,16 @@ def _install_tee():
     _TEE_INSTALLED = True
 
 
-def exec_js(code, args_json="[]", timeout_ms=25000, async_=False):
-    raw = Bridge.exec(str(code), str(args_json), int(timeout_ms), bool(async_))
+def exec_js(lane, code, args_json="[]", timeout_ms=25000, async_=False):
+    raw = Bridge.exec(str(lane or "fb"), str(code), str(args_json),
+                      int(timeout_ms), bool(async_))
     if raw is None:
         return None
     return json.loads(str(raw))
 
 
-def cookies():
-    raw = Bridge.cookies()
+def cookies(lane="fb"):
+    raw = Bridge.cookies(str(lane or "fb"))
     return json.loads(str(raw or "[]"))
 
 
@@ -68,24 +69,24 @@ def diag():
     return str(Bridge.diag())
 
 
-def navigate(url):
-    Bridge.navigate(str(url))
+def navigate(lane, url):
+    Bridge.navigate(str(lane or "fb"), str(url))
 
 
-def url():
-    return str(Bridge.url() or "")
+def url(lane="fb"):
+    return str(Bridge.url(str(lane or "fb")) or "")
 
 
-def clear_cookies():
-    Bridge.clearCookies()
+def clear_cookies(lane="fb"):
+    Bridge.clearCookies(str(lane or "fb"))
 
 
-def reset():
-    Bridge.reset()
+def reset(lane="fb"):
+    Bridge.reset(str(lane or "fb"))
 
 
-def alive():
-    return bool(Bridge.alive())
+def alive(lane="fb"):
+    return bool(Bridge.alive(str(lane or "fb")))
 
 
 def stopped():
@@ -108,10 +109,13 @@ def _load_core():
     return importlib.import_module("chand_bypass")
 
 
-def run(count=1, password=""):
+def run(count=1, password="", ig_count=0):
     _install_tee()
     try:
-        count = max(1, min(10000, int(count)))
+        count = max(0, min(10000, int(count)))
+        ig_count = max(0, min(10000, int(ig_count)))
+        if count == 0 and ig_count == 0:
+            count = 1
         password = str(password or "")
         App.state("Warming up the embedded engine")
         os.environ["CHAND_HOME"] = str(App.storageRoot())
@@ -130,6 +134,8 @@ def run(count=1, password=""):
             "confirm_mode": "landed",
             "xlsx": True,
             "xlsx_path": "exports/accounts.xlsx",
+            "ig_xlsx_path": "exports/instagram.xlsx",
+            "ig_count": ig_count,
             "twofa_enroll": True,
             "profile_picture": False,
             "reuse_attempts": 2,
@@ -142,8 +148,13 @@ def run(count=1, password=""):
                 App.log("[!] All files access not granted; writing to app-private storage\n")
         except Exception:
             pass
-        App.state("Creating %d account%s" % (count, "" if count == 1 else "s"))
-        result = core.quick_create(cfg, count, password)
+        pieces = []
+        if count:
+            pieces.append("%d facebook" % count)
+        if ig_count:
+            pieces.append("%d instagram" % ig_count)
+        App.state("Creating " + " + ".join(pieces) + " account(s) in parallel")
+        result = core.quick_create_both(cfg, count, ig_count, password)
         App.finished(json.dumps(result))
     except Exception:
         text = traceback.format_exc()
@@ -199,6 +210,45 @@ def _check_one(uid):
     return "dead"
 
 
+def _check_one_ig(username):
+    import json as _json
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    name = str(username).split("|")[0].strip().lstrip("@")
+    if not name:
+        return "dead"
+    url = ("https://i.instagram.com/api/v1/users/web_profile_info/?username="
+           + urllib.parse.quote(name))
+    request = urllib.request.Request(url, headers={
+        "User-Agent": ("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"),
+        "X-IG-App-ID": "936619743392459",
+        "Accept": "*/*",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            raw = response.read(400000).decode("utf-8", "ignore")
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(400000).decode("utf-8", "ignore")
+        status = exc.code
+    except Exception:
+        return "unknown"
+    if status == 404:
+        return "dead"
+    try:
+        data = _json.loads(raw)
+    except Exception:
+        return "unknown"
+    user = (data.get("data") or {}).get("user") if isinstance(data, dict) else None
+    if isinstance(user, dict) and (user.get("username") or user.get("id")):
+        return "alive"
+    if isinstance(data, dict) and data.get("status") == "ok":
+        return "dead"
+    return "unknown"
+
+
 def _resolve_workbook(path):
     path = str(path or "").strip() or str(App.workbookPath())
     candidates = [path]
@@ -239,43 +289,46 @@ def check_uids(path=""):
     path = _resolve_workbook(path)
     problem = _workbook_problem(path)
     if problem:
-        App.log("[!] uid check: " + problem + "\n")
+        App.log("[!] check: " + problem + "\n")
         return problem
     rows = core.xlsx_read(path)
     if not rows:
-        App.log("[!] uid check: no rows in %s\n" % path)
+        App.log("[!] check: no rows in %s\n" % path)
         return "no rows in " + path
     header = [str(value).strip().lower() for value in rows[0]]
-    column = header.index("uid") if "uid" in header else 0
-    uids = []
+    kind = "instagram" if "username" in header else "facebook"
+    key_name = "username" if kind == "instagram" else "uid"
+    column = header.index(key_name) if key_name in header else 0
+    accounts = []
     seen = set()
     for row in rows[1:]:
         if column < len(row):
-            uid = str(row[column]).strip()
-            if uid and uid not in seen:
-                seen.add(uid)
-                uids.append(uid)
-    if not uids:
-        App.log("[!] uid check: no uid column values in %s\n" % path)
-        return "no uids in " + path
-    App.log("[*] uid check: %d uid(s) from %s\n" % (len(uids), path))
+            account = str(row[column]).strip()
+            if account and account not in seen:
+                seen.add(account)
+                accounts.append(account)
+    if not accounts:
+        App.log("[!] check: no %s column values in %s\n" % (key_name, path))
+        return "no %s values in %s" % (key_name, path)
+    App.log("[*] %s check: %d row(s) from %s\n" % (kind, len(accounts), path))
     counts = {"alive": 0, "dead": 0, "unknown": 0}
     states = {}
     lines = []
+    checker = _check_one_ig if kind == "instagram" else _check_one
     with ThreadPoolExecutor(max_workers=32) as pool:
-        results = pool.map(_check_one, uids)
-        for uid, state in zip(uids, results):
+        results = pool.map(checker, accounts)
+        for account, state in zip(accounts, results):
             counts[state] += 1
-            states[uid] = state
-            line = "%-16s %s" % (uid, state)
+            states[account] = state
+            line = "%-24s %s" % (account, state)
             lines.append(line)
             App.log(line + "\n")
     removed = 0
     if counts["dead"]:
         kept = [rows[0]]
         for row in rows[1:]:
-            uid = str(row[column]).strip() if column < len(row) else ""
-            if uid and states.get(uid) == "dead":
+            account = str(row[column]).strip() if column < len(row) else ""
+            if account and states.get(account) == "dead":
                 removed += 1
                 continue
             kept.append(row)
@@ -286,10 +339,10 @@ def check_uids(path=""):
             removed = 0
             App.log("[!] could not update %s: %s\n" % (path, exc))
     summary = "alive %d · dead %d · unknown %d · total %d" % (
-        counts["alive"], counts["dead"], counts["unknown"], len(uids))
+        counts["alive"], counts["dead"], counts["unknown"], len(accounts))
     if removed:
         summary += " · removed %d dead row(s)" % removed
-    App.log("[*] uid check done: %s\n" % summary)
+    App.log("[*] %s check done: %s\n" % (kind, summary))
     return summary + "\n\n" + "\n".join(lines)
 
 
@@ -303,14 +356,16 @@ def workbook_stats(path=""):
     if not rows:
         return "no rows · " + path
     header = [str(value).strip().lower() for value in rows[0]]
-    column = header.index("uid") if "uid" in header else 0
-    uids = set()
+    key_name = "username" if "username" in header else "uid"
+    column = header.index(key_name) if key_name in header else 0
+    keys = set()
     records = 0
     for row in rows[1:]:
         if any(str(value).strip() for value in row):
             records += 1
         if column < len(row):
-            uid = str(row[column]).strip()
-            if uid:
-                uids.add(uid)
-    return "%d records · %d unique uids · %s" % (records, len(uids), path)
+            key = str(row[column]).strip()
+            if key:
+                keys.add(key)
+    return "%d records · %d unique %s · %s" % (
+        records, len(keys), "usernames" if key_name == "username" else "uids", path)

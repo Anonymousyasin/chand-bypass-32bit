@@ -203,6 +203,14 @@ public final class AppBridge {
         return root + "/exports/accounts.xlsx";
     }
 
+    public static String instagramWorkbookPath() {
+        String root = storageRoot();
+        if (root.isEmpty()) {
+            return "exports/instagram.xlsx";
+        }
+        return root + "/exports/instagram.xlsx";
+    }
+
     /** Convenience for the activity: is this record worth showing as a card? */
     public static JSONObject parse(String json) {
         try {

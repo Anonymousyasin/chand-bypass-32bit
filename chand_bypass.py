@@ -214,6 +214,8 @@ DEFAULT_CONFIG = {
     "reuse_attempts": 2,
     "xlsx": True,
     "xlsx_path": "exports/accounts.xlsx",
+    "ig_count": 0,
+    "ig_xlsx_path": "exports/instagram.xlsx",
     "profile_picture": False,
     "pfp_dir": "profiles/pfp",
     "twofa_enroll": False,
@@ -323,8 +325,11 @@ def session_dead(exc):
 
 
 # ------------------------------------------------------------------ xlsx
-XLSX_HEADER = ("uid", "pass", "2fa key", "cookie")
+# Exactly four columns, always. Facebook uses uid, Instagram uses username.
+XLSX_HEADER = ("uid", "pass", "2fa", "cookies")
+IG_XLSX_HEADER = ("username", "password", "2fa", "cookies")
 XLSX_SHEET = "xl/worksheets/sheet1.xml"
+_XLSX_LOCK = threading.RLock()
 
 
 def _xcell(ref, value):
@@ -420,16 +425,38 @@ def xlsx_read(path):
     return rows
 
 
-def xlsx_append(path, uid, password, cookie_header, twofa_secret=""):
-    uid = str(uid or "").strip()
-    if not uid:
+def xlsx_strict(rows, header=XLSX_HEADER):
+    """Keep only the four canonical columns, whatever the old file looked like."""
+    header = tuple(header)
+    clean = [list(header)]
+    for row in (rows or [])[1:]:
+        values = [str(row[index]) if index < len(row) else "" for index in range(len(header))]
+        if any(value.strip() for value in values):
+            clean.append(values)
+    return clean
+
+
+def xlsx_append(path, account, password, cookie_header, twofa_secret="",
+                header=XLSX_HEADER):
+    account = str(account or "").strip()
+    if not account:
         return False
-    rows = xlsx_read(path) or [list(XLSX_HEADER)]
-    if any(row and str(row[0]).strip() == uid for row in rows[1:]):
-        return False
-    rows.append([uid, str(password or ""), str(twofa_secret or ""), str(cookie_header or "")])
-    xlsx_write(path, rows)
-    return True
+    with _XLSX_LOCK:
+        rows = xlsx_read(path)
+        if rows:
+            rows = xlsx_strict(rows, header)
+        else:
+            rows = [list(header)]
+        if any(row and str(row[0]).strip() == account for row in rows[1:]):
+            return False
+        rows.append([
+            account,
+            str(password or ""),
+            str(twofa_secret or ""),
+            str(cookie_header or ""),
+        ])
+        xlsx_write(path, rows)
+        return True
 
 
 def xlsx_count(path):
@@ -437,35 +464,43 @@ def xlsx_count(path):
 
 
 def xlsx_merge(target, sources, dedupe=True):
-    order = []
     merged = []
     seen = set()
     used = []
+    out_header = None
+    aliases = {
+        "uid": ("uid", "id", "user id", "userid"),
+        "username": ("username", "user", "login"),
+        "pass": ("pass", "password"),
+        "password": ("password", "pass"),
+        "2fa": ("2fa", "2fa key", "totp", "secret"),
+        "cookies": ("cookies", "cookie", "cookie header"),
+    }
     for source in sources:
         rows = xlsx_read(source)
         if not rows:
             continue
         used.append(source)
-        header = [str(value).strip() for value in rows[0]]
-        for column in header:
-            if column and column not in order:
-                order.append(column)
+        header = [str(value).strip().lower() for value in rows[0]]
+        if out_header is None:
+            out_header = IG_XLSX_HEADER if "username" in header else XLSX_HEADER
+        keys = []
+        for canonical in out_header:
+            found = next((header.index(alias) for alias in aliases.get(canonical, (canonical,))
+                          if alias in header), -1)
+            keys.append(found)
         for row in rows[1:]:
-            record = {
-                header[index]: row[index]
-                for index in range(min(len(header), len(row)))
-                if header[index]
-            }
-            key = str(record.get("uid") or record.get("email") or "").strip()
+            record = {canonical: (str(row[index]) if 0 <= index < len(row) else "")
+                      for canonical, index in zip(out_header, keys)}
+            key = (record.get("uid") or record.get("username") or "").strip()
             if not key:
-                key = json.dumps(record, sort_keys=True)
+                continue
             if dedupe and key in seen:
                 continue
             seen.add(key)
-            merged.append(record)
-    if not order:
-        order = list(XLSX_HEADER)
-    xlsx_write(target, [order] + [[record.get(column, "") for column in order] for record in merged])
+            merged.append([record[column] for column in out_header])
+    out_header = out_header or XLSX_HEADER
+    xlsx_write(target, [list(out_header)] + merged)
     return {"target": target, "sources": used, "rows": len(merged)}
 
 
@@ -666,8 +701,16 @@ LAST = ["navaro", "delgado", "moretti", "hayes", "okafor", "silva", "kowalski", 
         "salazar", "tanaka", "vecchio"]
 
 # ------------------------------------------------------------------ util
+_LOG_STATE = threading.local()
+
+
+def set_log_prefix(prefix):
+    _LOG_STATE.prefix = str(prefix or "")
+
+
 def log(message):
-    print(message, flush=True)
+    prefix = getattr(_LOG_STATE, "prefix", "")
+    print((prefix + str(message)) if prefix else message, flush=True)
 
 
 def random_password(length=14):
@@ -830,7 +873,7 @@ class MailTM:
                 seen.add(mid)
                 full = self.full(mid)
                 blob = json.dumps(full).lower()
-                if "facebook" not in blob and "meta" not in blob:
+                if not any(name in blob for name in ("facebook", "meta", "instagram")):
                     continue
                 code = _code_from(blob, sender="")
                 if code and code not in _seen_codes:
@@ -982,7 +1025,7 @@ class IMAPMail:
                     hdr = email.message_from_bytes(hdr_data[0][1])
                     sender = (_decode_header(hdr.get("From", "")) + " " +
                               _decode_header(hdr.get("Subject", ""))).lower()
-                    if "facebook" not in sender and "meta" not in sender:
+                    if not any(name in sender for name in ("facebook", "meta", "instagram")):
                         continue
                     recipient = _decode_header(hdr.get("To", "")).lower()
                     if self.email.lower() not in recipient:
@@ -1448,10 +1491,11 @@ class AndroidWD(_WD):
 
     KEY = "element-6066-11e4-a52e-4f735466cecf"
 
-    def __init__(self, base=None, engine="firefox"):
+    def __init__(self, base=None, engine="firefox", lane="fb"):
         super().__init__("android://embedded", engine)
         self.session_id = "android"
         self.engine = "firefox"
+        self.lane = str(lane or "fb")
 
     def _s(self, path):
         return path
@@ -1469,10 +1513,11 @@ class AndroidWD(_WD):
             raise RuntimeError("stale element reference") from exc
 
     def _js(self, script, args=None, timeout=25):
-        return _ANDROID.exec_js(script, json.dumps(args or []), int(timeout * 1000))
+        return _ANDROID.exec_js(self.lane, script, json.dumps(args or []), int(timeout * 1000))
 
     def _js_async(self, script, args=None, timeout=40):
-        return _ANDROID.exec_js(script, json.dumps(args or []), int(timeout * 1000), True)
+        return _ANDROID.exec_js(self.lane, script, json.dumps(args or []),
+                                int(timeout * 1000), True)
 
     def _req(self, method, path, body=None, timeout=90):
         body = body or {}
@@ -1481,15 +1526,15 @@ class AndroidWD(_WD):
 
         if path.endswith("/url"):
             if method == "POST":
-                _ANDROID.navigate(str(body.get("url") or ""))
+                _ANDROID.navigate(self.lane, str(body.get("url") or ""))
                 return {"value": None}
-            return {"value": _ANDROID.url()}
+            return {"value": _ANDROID.url(self.lane)}
 
         if path.endswith("/cookie"):
             if method == "DELETE":
-                _ANDROID.clear_cookies()
+                _ANDROID.clear_cookies(self.lane)
                 return {"value": None}
-            return {"value": _ANDROID.cookies()}
+            return {"value": _ANDROID.cookies(self.lane)}
 
         if path.endswith("/execute/sync"):
             script = str(body.get("script") or "")
@@ -1551,13 +1596,13 @@ class AndroidWD(_WD):
         raise RuntimeError(f"unsupported embedded command: {method} {path}")
 
     def new_session(self, profile=None, cache=None):
-        _ANDROID.reset()
+        _ANDROID.reset(self.lane)
         self.session_id = "android"
         return self.session_id
 
     def alive(self):
         try:
-            return bool(_ANDROID.alive())
+            return bool(_ANDROID.alive(self.lane))
         except Exception:
             return False
 
@@ -1568,9 +1613,9 @@ class AndroidWD(_WD):
         pass
 
 
-def WD(base=None, engine="chrome"):
+def WD(base=None, engine="chrome", lane="fb"):
     if ANDROID_EMBEDDED:
-        return AndroidWD(base, engine)
+        return AndroidWD(base, engine, lane)
     return _WD(base, engine)
 
 # ------------------------------------------------------------------ driver
@@ -2005,7 +2050,7 @@ def page_error(body):
 
 
 def register_account(mailbox, password, first, last, sex, dob, interactive=True, otp_timeout=240,
-                     confirm_mode="landed", engine="auto"):
+                     confirm_mode="landed", engine="auto", lane="fb"):
     proc = handle = wd = None
     uid = ""
     temp_profile = ""
@@ -2019,7 +2064,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         log(f"[*] engine {engine}")
         proc, base, handle = start_driver(engine)
         phase("driver up")
-        wd = WD(base, engine)
+        wd = WD(base, engine, lane=lane)
         temp_profile = os.path.join(CHROME_HOME, f"reg_{int(time.time())}_{random.randint(1000, 9999)}")
         temp_cache = os.path.join(temp_profile, "cache")
         os.makedirs(temp_cache, exist_ok=True)
@@ -2039,7 +2084,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                     except Exception:
                         pass
                 proc, base, handle = start_driver(engine)
-            wd = WD(base, engine)
+            wd = WD(base, engine, lane=lane)
             wd.new_session(profile=temp_profile, cache=temp_cache)
             return wd
 
@@ -2209,6 +2254,405 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         if temp_profile:
             shutil.rmtree(temp_profile, ignore_errors=True)
 
+# ------------------------------------------------------------------ instagram
+IG_REG_URL = "https://www.instagram.com/accounts/emailsignup/"
+IG_EMAIL_FIELDS = (
+    'input[name="email"]',
+    'input[type="email"]',
+    'input[aria-label*="email" i]',
+    'input[placeholder*="email" i]',
+)
+IG_PASSWORD_FIELDS = (
+    'input[name="password"]',
+    'input[name="pass"]',
+    'input[type="password"]',
+    'input[aria-label*="password" i]',
+)
+IG_USERNAME_FIELDS = (
+    'input[name="username"]',
+    'input[name="userName"]',
+    'input[aria-label*="username" i]',
+    'input[placeholder*="username" i]',
+)
+IG_NAME_FIELDS = (
+    'input[name="fullName"]',
+    'input[name="full_name"]',
+    'input[aria-label*="full name" i]',
+    'input[placeholder*="full name" i]',
+)
+IG_CODE_FIELDS = (
+    'input[name="email_confirmation_code"]',
+    'input[name="confirmation_code"]',
+    'input[autocomplete="one-time-code"]',
+    'input[aria-label*="confirmation code" i]',
+    'input[aria-label*="security code" i]',
+    'input[placeholder*="confirmation code" i]',
+)
+IG_ERROR_SIGNS = (
+    "this username isn't available",
+    "this username is not available",
+    "username isn't available",
+    "username is not available",
+    "please wait a few minutes",
+    "we limit how often",
+    "something went wrong",
+    "sorry, we couldn't create",
+    "couldn't create your account",
+    "we can't create your account",
+    "enter a valid email",
+    "email address is invalid",
+    "please enter a valid email",
+    "try again later",
+    "too many attempts",
+)
+IG_CHALLENGE_SIGNS = (
+    "verify you're human",
+    "confirm you're human",
+    "arkose",
+    "captcha",
+    "challenge_required",
+    "confirm your identity",
+    "we suspended your account",
+)
+
+IG_FILL_JS = r"""
+const payload = arguments[0] || {};
+const vis = (e) => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+const pick = (selectors) => {
+  for (const selector of selectors || []) {
+    const all = Array.prototype.slice.call(document.querySelectorAll(selector));
+    const shown = all.find(vis);
+    if (shown) return shown;
+    if (all.length) return all[0];
+  }
+  return null;
+};
+const set = (el, value) => {
+  try { el.focus(); } catch (e) {}
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+    : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+  const text = String(value);
+  if (desc && desc.set) desc.set.call(el, text); else el.value = text;
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  try { el.dispatchEvent(new FocusEvent('blur', { bubbles: true })); } catch (e) {}
+};
+const out = {};
+for (const key of ['email', 'password', 'username', 'name']) {
+  const spec = payload[key];
+  if (!spec) continue;
+  const el = pick(spec.selectors);
+  if (el) { set(el, spec.value); out[key] = true; }
+}
+for (const key of ['month', 'day', 'year']) {
+  const spec = payload[key];
+  if (!spec) continue;
+  const el = pick(spec.selectors);
+  if (!el) continue;
+  const want = String(spec.value);
+  if (el.tagName !== 'SELECT') {
+    set(el, want);
+    out[key] = true;
+    continue;
+  }
+  const options = Array.prototype.slice.call(el.options || []);
+  const option = options.find((o) => String(o.value) === want)
+    || options.find((o) => (o.text || '').trim().toLowerCase() === want.toLowerCase());
+  if (option) {
+    set(el, option.value);
+    out[key] = true;
+  }
+}
+return out;
+"""
+
+IG_CLICK_JS = r"""
+const labels = (arguments[0] || []).map((s) => String(s).trim().toLowerCase()).filter(Boolean);
+const vis = (e) => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+const candidates = Array.prototype.slice.call(
+  document.querySelectorAll('button, [role="button"], input[type="submit"]')
+).filter(vis);
+const textOf = (el) => String(el.innerText || el.value || el.getAttribute('aria-label') || '')
+  .replace(/\s+/g, ' ').trim().toLowerCase();
+for (const el of candidates) {
+  const text = textOf(el);
+  if (!text) continue;
+  if (labels.some((label) => text === label)) {
+    try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+    el.click();
+    return text;
+  }
+}
+return null;
+"""
+
+IG_OPTION_SELECTORS = {
+    "month": ('select[name="month"]', 'input[name="month"]',
+              'select[title*="month" i]', 'select[aria-label*="month" i]',
+              'input[aria-label*="month" i]', 'input[placeholder*="month" i]'),
+    "day": ('select[name="day"]', 'input[name="day"]',
+            'select[title*="day" i]', 'select[aria-label*="day" i]',
+            'input[aria-label*="day" i]', 'input[placeholder*="day" i]'),
+    "year": ('select[name="year"]', 'input[name="year"]',
+             'select[title*="year" i]', 'select[aria-label*="year" i]',
+             'input[aria-label*="year" i]', 'input[placeholder*="year" i]'),
+}
+
+
+def make_ig_username(first, last):
+    stem = re.sub(r"[^a-z0-9._]", "", f"{first}{last}".lower())[:18]
+    stem = stem.strip("._") or "user"
+    for _ in range(6):
+        candidate = f"{stem}{random.randint(100, 9999)}"
+        if 3 <= len(candidate) <= 30:
+            return candidate
+    return f"user{random.randint(100000, 999999)}"
+
+
+def _ig_cookie_session(cookies):
+    if not isinstance(cookies, dict):
+        return {}
+    if cookies.get("sessionid") or cookies.get("ds_user_id"):
+        return cookies
+    return {}
+
+
+def _ig_error(body):
+    text = (body or "").lower()
+    for sign in IG_CHALLENGE_SIGNS:
+        if sign in text:
+            return "challenge: " + sign
+    for sign in IG_ERROR_SIGNS:
+        if sign in text:
+            return sign
+    return ""
+
+
+def _ig_fill_step(wd, email, password, username, first, last, dob):
+    payload = {
+        "email": {"selectors": IG_EMAIL_FIELDS, "value": email},
+        "password": {"selectors": IG_PASSWORD_FIELDS, "value": password},
+        "username": {"selectors": IG_USERNAME_FIELDS, "value": username},
+        "name": {"selectors": IG_NAME_FIELDS, "value": f"{first} {last}"},
+    }
+    for key in ("month", "day", "year"):
+        payload[key] = {
+            "selectors": IG_OPTION_SELECTORS[key],
+            "value": str(dob[key]),
+        }
+    try:
+        return wd.execute(IG_FILL_JS, [payload]) or {}
+    except Exception as exc:
+        log(f"[!] instagram fill error: {type(exc).__name__}: {str(exc)[:140]}")
+        return {}
+
+
+def _ig_click(wd, labels):
+    try:
+        return wd.execute(IG_CLICK_JS, [list(labels)]) or ""
+    except Exception:
+        return ""
+
+
+def _ig_code_present(wd):
+    try:
+        selector, element = wd.find_visible(IG_CODE_FIELDS, timeout=3)
+        return selector or ""
+    except Exception:
+        return ""
+
+
+def _ig_submit_code(wd, mailbox, timeout):
+    code = wait_code(mailbox, mailbox.email, timeout=timeout)
+    if not code:
+        return ""
+    selector, element = wd.find_visible(IG_CODE_FIELDS, timeout=20)
+    if not selector:
+        return ""
+    log(f"[*] instagram code field {selector}")
+    wd.click_visible(selector, timeout=10)
+    time.sleep(0.3)
+    wd.send_visible(selector, code)
+    time.sleep(0.7)
+    _ig_click(wd, ("Next", "Confirm", "Continue", "Submit", "Verify"))
+    return code
+
+
+def register_instagram(mailbox, password, first, last, sex, dob, interactive=True,
+                       otp_timeout=240, engine="auto", lane="ig", username=""):
+    proc = handle = wd = None
+    username = username or make_ig_username(first, last)
+    temp_profile = ""
+    engine = choose_engine({"engine": engine})
+    t0 = time.time()
+    code_used = ""
+
+    def phase(label):
+        log(f"[*] {label} {time.time() - t0:.1f}s")
+
+    def success():
+        cookies = _ig_cookie_session(wd.cookie_dict())
+        if cookies:
+            return cookies
+        return {}
+
+    try:
+        log(f"[*] engine {engine}")
+        proc, base, handle = start_driver(engine)
+        phase("driver up")
+        wd = WD(base, engine, lane=lane)
+        temp_profile = os.path.join(CHROME_HOME, f"ig_{int(time.time())}_{random.randint(1000, 9999)}")
+        temp_cache = os.path.join(temp_profile, "cache")
+        os.makedirs(temp_cache, exist_ok=True)
+        wd.new_session(profile=temp_profile, cache=temp_cache)
+        phase("session ready")
+        for attempt in range(1, 4):
+            if not wd.alive():
+                try:
+                    wd.quit()
+                except Exception:
+                    pass
+                wd = WD(base, engine, lane=lane)
+                wd.new_session(profile=temp_profile, cache=temp_cache)
+            log(f"[*] opening instagram signup (try {attempt}/3)")
+            try:
+                wd.nav(IG_REG_URL)
+            except Exception as exc:
+                log(f"[!] instagram nav: {type(exc).__name__}: {str(exc)[:140]}")
+            if wd.find_visible(IG_EMAIL_FIELDS + IG_USERNAME_FIELDS, timeout=55)[0]:
+                break
+            body = read_body(wd)
+            log(f"[!] instagram form not ready url={wd.url()[:90]} body={body[:120]!r}")
+            time.sleep(1.5)
+        if not wd.find_visible(IG_EMAIL_FIELDS + IG_USERNAME_FIELDS, timeout=8)[0]:
+            raise RuntimeError("instagram signup form never rendered")
+        phase("form ready")
+
+        last_state = ""
+        username_tries = 0
+        submitted = False
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            cookies = success()
+            if cookies:
+                phase(f"instagram @{username} landed")
+                return username, "created", cookies
+            body = read_body(wd)
+            error = _ig_error(body)
+            if error.startswith("challenge:"):
+                raise RuntimeError(error)
+            if error and "username" in error and username_tries < 3:
+                username_tries += 1
+                username = make_ig_username(first, last)
+                log(f"[*] username taken, trying @{username}")
+                _ig_fill_step(wd, mailbox.email, password, username, first, last, dob)
+                _ig_click(wd, ("Sign up", "Next", "Continue", "Create account"))
+                time.sleep(2)
+                continue
+            if error:
+                raise RuntimeError(f"instagram rejected: {error}")
+            if _ig_code_present(wd):
+                if not code_used:
+                    phase("confirmation required")
+                    code_used = _ig_submit_code(wd, mailbox, otp_timeout)
+                    phase("code submitted" if code_used else "no code available")
+                    if not code_used and not interactive:
+                        raise RuntimeError("instagram confirmation code unavailable")
+                for _ in range(60):
+                    cookies = success()
+                    if cookies:
+                        phase(f"instagram @{username} confirmed")
+                        return username, "confirmed", cookies
+                    body = read_body(wd)
+                    error = _ig_error(body)
+                    if error:
+                        raise RuntimeError(f"instagram confirmation rejected: {error}")
+                    time.sleep(0.5)
+                raise RuntimeError("instagram confirmation did not complete")
+            filled = _ig_fill_step(wd, mailbox.email, password, username,
+                                   first, last, dob)
+            clicked = _ig_click(wd, ("Sign up", "Next", "Continue", "Create account",
+                                     "Submit", "Agree", "Allow all"))
+            if clicked:
+                submitted = True
+                phase(f"clicked {clicked!r} filled={','.join(sorted(filled)) or '-'}")
+            elif filled:
+                phase(f"filled={','.join(sorted(filled))}")
+            else:
+                try:
+                    wd.press([ENTER])
+                except Exception:
+                    pass
+            state = f"{wd.url()}|{wd.ready_state()}|{len(body)}"
+            if state != last_state:
+                last_state = state
+            time.sleep(1.5)
+        cookies = success()
+        if cookies:
+            return username, "created", cookies
+        raise RuntimeError("instagram signup did not complete (url=%s)" % wd.url()[:80])
+    except Exception as exc:
+        log(f"[!] instagram error: {type(exc).__name__}: {exc}")
+        if wd:
+            try:
+                body = wd.body()
+                if body:
+                    log("[!] instagram page: " + re.sub(r"\s+", " ", body)[:500])
+            except Exception:
+                pass
+        if wd and not ANDROID_EMBEDDED:
+            wd.screenshot(os.path.join(FOLDER_PATH, f"ig_fail_{int(time.time())}.png"))
+        return username, "failed", {}
+    finally:
+        if wd:
+            wd.quit()
+        if proc:
+            stop_process_group(proc)
+        if handle:
+            try:
+                handle.close()
+            except Exception:
+                pass
+        if temp_profile:
+            shutil.rmtree(temp_profile, ignore_errors=True)
+
+
+def save_instagram(mailbox, password, first, last, username, status, cookies, cfg=None):
+    cfg = cfg or {}
+    if isinstance(cookies, dict):
+        cookie_list = [{"name": name, "value": value}
+                       for name, value in cookies.items() if name]
+    else:
+        cookie_list = [cookie for cookie in (cookies or [])
+                       if isinstance(cookie, dict) and cookie.get("name")]
+    header = "; ".join(f"{cookie.get('name')}={cookie.get('value') or ''}"
+                       for cookie in cookie_list)
+    secret = generate_secret()
+    record = {
+        "status": status,
+        "platform": "instagram",
+        "email": mailbox.email,
+        "username": username,
+        "uid": username,
+        "url": f"https://www.instagram.com/{username}/",
+        "fb pass": password,
+        "2fa key": secret,
+        "2fa code": totp(secret),
+        "cookie": header,
+    }
+    if cfg.get("xlsx", True) and status != "failed":
+        target = asset_path(cfg.get("ig_xlsx_path", "exports/instagram.xlsx"))
+        try:
+            written = xlsx_append(target, username, password, header, secret, IG_XLSX_HEADER)
+            record["xlsx"] = target if written else f"{target} (duplicate)"
+        except Exception as exc:
+            record["xlsx"] = f"failed: {type(exc).__name__}: {exc}"
+            log(f"[!] instagram xlsx append failed: {type(exc).__name__}: {exc}")
+    show_account(record)
+    return status
+
+
 # ------------------------------------------------------------------ records
 def show_account(record):
     if ANDROID_EMBEDDED and _ANDROID is not None:
@@ -2217,13 +2661,14 @@ def show_account(record):
         except Exception:
             pass
     status = str(record.get("status") or "")
-    print()
-    print(f"  {paint(f'{status:<12}', status_style(status))} {paint(str(record.get('email') or '?'), Palette.BONE)}")
-    for key in ("uid", "url", "fb pass", "2fa key", "2fa code", "cookie", "xlsx"):
+    log("")
+    log(f"  {paint(f'{status:<12}', status_style(status))} "
+        f"{paint(str(record.get('email') or record.get('username') or '?'), Palette.BONE)}")
+    for key in ("uid", "username", "url", "fb pass", "2fa key", "2fa code", "cookie", "xlsx"):
         value = record.get(key)
         if value:
-            print(field(key, str(value)))
-    print()
+            log(field(key, str(value)))
+    log("")
 
 
 def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None):
@@ -2260,7 +2705,8 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None)
         if cfg.get("xlsx", True):
             target = asset_path(cfg.get("xlsx_path", "exports/accounts.xlsx"))
             try:
-                written = xlsx_append(target, uid, password, header, record.get("2fa key", ""))
+                written = xlsx_append(target, uid, password, header,
+                                      record.get("2fa key", ""), XLSX_HEADER)
                 record["xlsx"] = target if written else f"{target} (duplicate)"
             except Exception as exc:
                 record["xlsx"] = f"failed: {type(exc).__name__}: {exc}"
@@ -2376,14 +2822,23 @@ def view_accounts():
             if uid.isdigit():
                 print(field("url", f"https://www.facebook.com/profile.php?id={uid}"))
         print(field("fb pass", rec.get("pass", "-")))
-        print(field("2fa key", rec.get("2fa key", "-")))
-        print(field("cookie", rec.get("cookie", "-")))
+        print(field("2fa", rec.get("2fa", "-")))
+        print(field("cookies", rec.get("cookies", "-")))
     if len(rows) > 15:
         print(f"\n  {paint(f'... showing last 15 of {len(rows)}', Palette.DIM, Palette.MUTED)}")
 
 
-def quick_create(cfg, target, shared_password=""):
+def _create_lane(cfg, target, shared_password="", platform="facebook"):
+    """One account lane. Facebook and Instagram lanes run in parallel threads."""
+    prefix = "[fb] " if platform == "facebook" else "[ig] "
+    set_log_prefix(prefix)
     apply_runtime(cfg)
+    target = max(0, int(target))
+    if target <= 0:
+        return {
+            "platform": platform, "made": 0, "confirmed": 0, "created": 0,
+            "target": 0, "attempts": 0, "seconds": 0, "per_minute": 0,
+        }
     cap = max(target * max(1, int(cfg.get("reuse_attempts", 2))) + 2, target)
     made = confirmed_total = created_total = attempts = 0
     misses = 0
@@ -2401,26 +2856,37 @@ def quick_create(cfg, target, shared_password=""):
     while (made < target and attempts < cap
            and not (ANDROID_EMBEDDED and _ANDROID is not None and _ANDROID.stopped())):
         attempts += 1
-        print()
-        print(rule())
-        print(f"  {paint(f'[{made + 1}/{target}]', Palette.MUTED)} attempt {attempts}/{cap}")
+        log("")
+        log(rule())
+        log(f"  {paint(f'[{made + 1}/{target}]', Palette.MUTED)} attempt {attempts}/{cap}")
         mailbox = None
         try:
             mailbox = prefetched or new_inbox()
             prefetched = None
-            print(field("inbox", "creating in background ..."))
+            log(field("inbox", "creating in background ..."))
             first, last, sex, dob = pick_identity()
             password = shared_password or random_password()
-            print(field("name", f"{first} {last}"))
-            print(field("password", password))
-            uid, status, cookies = register_account(
-                mailbox, password, first, last, sex, dob,
-                interactive=sys.stdin.isatty(), otp_timeout=int(cfg.get("otp_timeout", 240)),
-                confirm_mode=cfg.get("confirm_mode", "landed"),
-                engine=cfg.get("engine", "auto"),
-            )
-            status = save_account(mailbox, password, first, last, uid, status, cookies, cfg)
-            if uid:
+            log(field("name", f"{first} {last}"))
+            log(field("password", password))
+            if platform == "instagram":
+                username, status, cookies = register_instagram(
+                    mailbox, password, first, last, sex, dob,
+                    interactive=sys.stdin.isatty(), otp_timeout=int(cfg.get("otp_timeout", 240)),
+                    engine=cfg.get("engine", "auto"), lane="ig",
+                )
+                status = save_instagram(mailbox, password, first, last,
+                                        username, status, cookies, cfg)
+                account = username if status != "failed" and username else ""
+            else:
+                uid, status, cookies = register_account(
+                    mailbox, password, first, last, sex, dob,
+                    interactive=sys.stdin.isatty(), otp_timeout=int(cfg.get("otp_timeout", 240)),
+                    confirm_mode=cfg.get("confirm_mode", "landed"),
+                    engine=cfg.get("engine", "auto"), lane="fb",
+                )
+                status = save_account(mailbox, password, first, last, uid, status, cookies, cfg)
+                account = uid
+            if account:
                 made += 1
                 if status == "confirmed":
                     confirmed_total += 1
@@ -2431,22 +2897,24 @@ def quick_create(cfg, target, shared_password=""):
                     time.sleep(random.uniform(0.5, 1.5))
             else:
                 misses += 1
-                print(f"  {paint('miss', Palette.CLAY)} {paint('record logged', Palette.MUTED)}")
+                log(f"  {paint('miss', Palette.CLAY)} {paint('record logged', Palette.MUTED)}")
                 if made < target:
                     wait = min(15, 2 * misses)
-                    print(f"  {paint('backoff', Palette.MUTED)} {wait}s")
+                    log(f"  {paint('backoff', Palette.MUTED)} {wait}s")
                     time.sleep(wait)
         except KeyboardInterrupt:
-            print(f"\n  {paint('interrupted', Palette.MUTED)}")
+            log(f"\n  {paint('interrupted', Palette.MUTED)}")
             break
         except Exception as exc:
             misses += 1
-            print(f"  {paint('error', Palette.CLAY)} {paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
+            log(f"  {paint('error', Palette.CLAY)} "
+                f"{paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
             time.sleep(min(10, 2 * misses))
         if made < target and attempts < cap and prefetched is None:
             prefetched = new_inbox()
     elapsed = max(1, round(time.time() - started))
-    return {
+    result = {
+        "platform": platform,
         "made": made,
         "confirmed": confirmed_total,
         "created": created_total,
@@ -2455,21 +2923,82 @@ def quick_create(cfg, target, shared_password=""):
         "seconds": elapsed,
         "per_minute": round(made / elapsed * 60, 1) if made else 0,
     }
+    log(f"  {paint('lane done', Palette.MOSS)} {made}/{target} in {elapsed}s")
+    return result
+
+
+def quick_create(cfg, target, shared_password=""):
+    return _create_lane(cfg, target, shared_password, platform="facebook")
+
+
+def quick_create_both(cfg, fb_target, ig_target, shared_password=""):
+    """Run Facebook and Instagram lanes at the same time, each with its own browser session."""
+    apply_runtime(cfg)
+    started = time.time()
+    results = {}
+    errors = {}
+    lanes = [("facebook", int(fb_target)), ("instagram", int(ig_target))]
+    lanes = [(name, target) for name, target in lanes if target > 0]
+    if not lanes:
+        return {
+            "made": 0, "target": 0, "confirmed": 0, "created": 0,
+            "attempts": 0, "seconds": 0, "per_minute": 0, "lanes": {},
+        }
+
+    def work(platform, target):
+        try:
+            results[platform] = _create_lane(cfg, target, shared_password, platform)
+        except Exception as exc:
+            set_log_prefix("[fb] " if platform == "facebook" else "[ig] ")
+            log(f"[!] lane failed: {type(exc).__name__}: {exc}")
+            errors[platform] = f"{type(exc).__name__}: {exc}"
+            results[platform] = {
+                "platform": platform, "made": 0, "confirmed": 0, "created": 0,
+                "target": target, "attempts": 0, "seconds": 0, "per_minute": 0,
+            }
+
+    threads = []
+    for platform, target in lanes:
+        thread = threading.Thread(target=work, args=(platform, target),
+                                  name=f"chand-{platform}", daemon=False)
+        threads.append(thread)
+        thread.start()
+    for thread in threads:
+        while thread.is_alive():
+            thread.join(0.5)
+    elapsed = max(1, round(time.time() - started))
+    total_made = sum(item.get("made", 0) for item in results.values())
+    summary = {
+        "made": total_made,
+        "target": sum(item.get("target", 0) for item in results.values()),
+        "confirmed": sum(item.get("confirmed", 0) for item in results.values()),
+        "created": sum(item.get("created", 0) for item in results.values()),
+        "attempts": sum(item.get("attempts", 0) for item in results.values()),
+        "seconds": elapsed,
+        "per_minute": round(total_made / elapsed * 60, 1) if total_made else 0,
+        "lanes": results,
+        "errors": errors,
+    }
+    return summary
 
 
 def auto_create(cfg):
     print()
-    print(section("quick create", "temp inbox · sequential · records on"))
+    print(section("quick create", "temp inbox · facebook + instagram · records on"))
     print(rule())
-    target = ask_int("how many accounts", int(cfg.get("count", 1)), 1, 10000)
+    target = ask_int("how many facebook accounts", int(cfg.get("count", 1)), 1, 10000)
+    ig_target = ask_int("how many instagram accounts (0 = off)", int(cfg.get("ig_count", 0)), 0, 10000)
     cfg["count"] = target
+    cfg["ig_count"] = ig_target
     save_config(cfg)
     shared_password = ask("password for all (blank = random each)")
     print(
-        f"  {paint(str(target), Palette.BONE)} account(s) · {paint(cfg.get('mail', 'auto'), Palette.MUTED)}"
+        f"  {paint(str(target), Palette.BONE)} facebook · "
+        f"{paint(str(ig_target), Palette.BONE)} instagram · "
+        f"{paint(cfg.get('mail', 'auto'), Palette.MUTED)}"
         f" · {paint('landed' if cfg.get('confirm_mode', 'landed') == 'landed' else 'otp ' + str(cfg.get('otp_timeout', 240)) + 's', Palette.MUTED)}"
     )
-    result = quick_create(cfg, target, shared_password)
+    result = quick_create_both(cfg, target, ig_target, shared_password)
     print()
     print(rule())
     made_line = f"{result['made']}/{result['target']} accounts"
@@ -2481,7 +3010,10 @@ def auto_create(cfg):
         f"  {paint(str(result['seconds']) + 's', Palette.MUTED)}"
         f"  {paint(str(result['per_minute']) + '/min', Palette.MUTED)}"
     )
-    print(field("records", accounts_path()))
+    for name, lane in (result.get("lanes") or {}).items():
+        print(field(name, f"{lane.get('made', 0)}/{lane.get('target', 0)}"))
+    print(field("facebook", accounts_path()))
+    print(field("instagram", asset_path(cfg.get("ig_xlsx_path", "exports/instagram.xlsx"))))
 
 
 def manual_account(cfg):

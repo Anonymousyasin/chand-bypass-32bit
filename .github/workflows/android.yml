@@ -88,4 +88,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.apk \
             --title "chand standalone ${GITHUB_REF_NAME#v}" \
-            --notes "Standalone APK: embedded Python and Firefox engine, mail.tm inboxes, 2FA capture, one workbook at exports/accounts.xlsx. Built from ${GITHUB_SHA}."
+            --notes "Standalone APK: embedded Python and Firefox engine, mail.tm inboxes, 2FA capture. Facebook and Instagram run in parallel and write exports/accounts.xlsx (uid, pass, 2fa, cookies) and exports/instagram.xlsx (username, password, 2fa, cookies). Built from ${GITHUB_SHA}."

@@ -1,17 +1,20 @@
-# chand - standalone Facebook account creator
+# chand - standalone Facebook + Instagram account creator
 
 [![Android APK](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml/badge.svg)](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml)
 
-A Facebook / Meta account creator for 32-bit Android phones. Python, Firefox and the driver are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. The original Termux workflow is still in the same repository and still works.
+A Facebook and Instagram account creator for 32-bit Android phones. Python, Firefox and the bridge are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. Facebook and Instagram run at the same time in two isolated browser sessions. The original Termux workflow is still in the same repository and still works.
 
-Both modes use the same `chand_bypass.py`, mail.tm inboxes and one output artifact:
+Both modes use the same `chand_bypass.py` and mail.tm inboxes. There are exactly two output artifacts:
 
 ```
 /sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx
-uid | pass | 2fa key | full cookie
+uid | pass | 2fa | cookies
+
+/sdcard/AUTO_CREATE_CHAND/exports/instagram.xlsx
+username | password | 2fa | cookies
 ```
 
-Nothing else is written to `AUTO_CREATE_CHAND`. The on-screen card (uid, profile URL, password, 2FA key, current 2FA code, cookie) is display-only.
+Each workbook has those four columns only; old wider files are trimmed and migrated when the next row is appended. The on-screen card (account, profile URL, password, 2FA key, current 2FA code, cookie) is display-only.
 
 ## Standalone APK (recommended)
 
@@ -21,18 +24,18 @@ What is inside:
 
 - **Chaquopy 17.2** - CPython 3.11 for `arm64-v8a` and `armeabi-v7a`, with the standard library and CA certificates.
 - **GeckoView 153** - Mozilla's Firefox engine embedded in the app. No geckodriver process, no localhost WebDriver server, no Termux.
-- A bundled WebExtension (`nativeMessaging`) bridges Java and page JavaScript. It also blocks images, fonts and media to speed up the registration form.
-- Desktop user-agent and viewport mode, because Meta's React form and its selectors only exist in the desktop layout.
+- A bundled WebExtension (`nativeMessaging`) bridges Java and page JavaScript. Each page opens its own native port bound to its GeckoSession, so Facebook and Instagram command channels never collide. Images, fonts and media are blocked to speed up both forms.
+- Desktop user-agent and viewport mode with rotating real Firefox user agents, because Meta's React form and Instagram's desktop signup only exist in that layout.
 
 ### Install and run
 
 1. Download `chand-standalone-*.apk` and install it (allow install from unknown sources).
 2. Open **chand standalone**.
-3. Tap **Grant storage access** and allow **All files access**. This lets the app write `/sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx`. If you skip this, the app still runs and writes to its private folder; the exact path is shown in the app.
-4. Set the account count and an optional shared password (blank = random password per account).
+3. Tap **Grant storage access** and allow **All files access**. This lets the app write both workbooks under `/sdcard/AUTO_CREATE_CHAND/exports/`. If you skip this, the app still runs and writes to its private folder; the exact paths are shown in the app.
+4. Set the Facebook count, the Instagram count (0 = off) and an optional shared password (blank = random password per account).
 5. Tap **Create accounts**.
 
-The first engine start takes a few seconds. The APK creates one mail.tm inbox per attempt and saves each account immediately. `2FA key` is generated for every account and stored in the workbook; the current code is shown on the card.
+The first engine start takes a few seconds. Both lanes create their own mail.tm inbox per attempt, start their own browser session and save each account immediately. `2FA` is generated for every account and stored in column 3; the current code is shown on the card.
 
 The APK is signed with the CI debug key so it can be sideloaded. If Android refuses to update an older build, uninstall the previous version first.
 
@@ -41,11 +44,12 @@ The APK is signed with the CI debug key so it can be sideloaded. If Android refu
 | item | value |
 |---|---|
 | mail provider | mail.tm only |
-| confirmation | `landed` (session accepted as soon as `c_user` appears off `/reg`) |
-| workbook | `exports/accounts.xlsx`, four columns |
+| confirmation | Facebook accepts the session as soon as `c_user` appears off `/reg`; Instagram also handles the email code when it is required |
+| workbooks | `exports/accounts.xlsx` and `exports/instagram.xlsx`, four columns each |
 | 2FA | TOTP secret generated per account and saved in column 3 |
-| browser | embedded GeckoView, desktop UA |
-| crash recovery | content-process crashes recreate the GeckoSession automatically |
+| concurrency | Facebook and Instagram lanes run in parallel, one GeckoSession and one native port each |
+| browser | embedded GeckoView, desktop UA rotation |
+| crash recovery | content-process crashes recreate that lane's GeckoSession automatically |
 | output folder | `/sdcard/AUTO_CREATE_CHAND` when All files access is granted, otherwise the app's private `files/AUTO_CREATE_CHAND` |
 
 ### Build the APK
@@ -117,7 +121,9 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 | `engine` | `auto` | `auto`, `chrome` or `firefox`; auto picks Firefox on 32-bit |
 | `reuse_attempts` | `2` | attempts per account |
 | `xlsx` | `true` | append each account to the workbook |
-| `xlsx_path` | `exports/accounts.xlsx` | workbook path relative to the output folder |
+| `xlsx_path` | `exports/accounts.xlsx` | Facebook workbook path relative to the output folder |
+| `ig_count` | `0` | default Instagram accounts per run (0 = off) |
+| `ig_xlsx_path` | `exports/instagram.xlsx` | Instagram workbook path relative to the output folder |
 | `twofa_enroll` | `false` | generate a TOTP secret per account |
 
 Menu: `1` quick create, `2` manual account, `3` accounts, `4` settings, `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
@@ -134,15 +140,16 @@ Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confi
 
 ### Standalone
 
-The APK forces the fast path: `mailtm`, `landed`, workbook on, 2FA on, desktop GeckoView. It reads `chand_config.json` from the output folder only for `otp_timeout` and `reuse_attempts`; it never writes a config file. The only output is `exports/accounts.xlsx`.
+The APK forces the fast path: `mailtm`, `landed`, workbook on, 2FA on, desktop GeckoView. It reads `chand_config.json` from the output folder only for `otp_timeout` and `reuse_attempts`; it never writes a config file. The only outputs are the two workbooks.
 
 ## Output
 
-- `exports/accounts.xlsx` - the only stored account artifact. Header plus one row per account: `uid | pass | 2fa key | cookie`.
-- The cookie column is the full `name=value; ...` header, including HttpOnly `xs` and `c_user`.
+- `exports/accounts.xlsx` - Facebook rows: `uid | pass | 2fa | cookies`.
+- `exports/instagram.xlsx` - Instagram rows: `username | password | 2fa | cookies`.
+- The cookie column is the full `name=value; ...` header, including HttpOnly cookies (`xs`/`c_user` for Facebook, `sessionid` for Instagram).
 - No accounts file, cookie files, avatars, 2FA store or screenshots are kept. In the embedded app, confirmation debug dumps and failure screenshots are disabled.
 
-If the workbook path is broken (a file where a folder belongs, or a folder where the workbook belongs), the tool renames the stray entry aside and rebuilds the workbook. Duplicate uids are not appended twice.
+If a workbook path is broken (a file where a folder belongs, or a folder where the workbook belongs), the tool renames the stray entry aside and rebuilds the workbook. Duplicate uids/usernames are not appended twice. The standalone checker reads either workbook: it detects a `username` header and checks Instagram profiles, otherwise it checks Facebook uids, and removes dead rows from the file.
 
 ## Troubleshooting
 

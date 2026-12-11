@@ -1,9 +1,16 @@
 /* Bridge between the embedded GeckoView app and the page DOM.
- * The app posts {id, op, code}; we reply {id, ok, value} or {id, ok:false, error}.
+ * The app posts {id, op, lane, ...}; we reply {id, ok, value} or {id, ok:false, error}.
+ * Page commands normally travel over the per-session ports opened by page-bridge.js.
+ * This background port handles cookies, cleanup and a tabs-based fallback.
  */
 
 let port = null;
 let connectTimer = null;
+
+const LANE_DOMAINS = {
+  fb: ["facebook.com", "facebook.net", "messenger.com", "fbcdn.net"],
+  ig: ["instagram.com", "cdninstagram.com"]
+};
 
 function connect() {
   if (connectTimer) {
@@ -37,7 +44,7 @@ function reply(id, value) {
   try {
     port.postMessage({ id: id, ok: true, value: value === undefined ? null : value });
   } catch (error) {
-    // The Java side will time out and retry.
+    // The Java side will time out.
   }
 }
 
@@ -51,6 +58,56 @@ function fail(id, error) {
   }
 }
 
+function laneFor(message) {
+  const lane = message && message.lane;
+  return lane === "ig" ? "ig" : "fb";
+}
+
+function laneDomains(lane) {
+  return LANE_DOMAINS[lane] || LANE_DOMAINS.fb;
+}
+
+function domainMatches(domain, base) {
+  const host = String(domain || "").replace(/^\./, "").toLowerCase();
+  return host === base || host.endsWith("." + base);
+}
+
+function cookieForLane(cookie, lane) {
+  return laneDomains(lane).some((base) => domainMatches(cookie.domain, base));
+}
+
+function cookieUrl(cookie) {
+  const host = String(cookie.domain || "").replace(/^\./, "");
+  const path = cookie.path || "/";
+  return (cookie.secure ? "https://" : "http://") + host + path;
+}
+
+async function cookiesFor(lane) {
+  const cookies = await browser.cookies.getAll({});
+  return (cookies || []).filter((cookie) => cookieForLane(cookie, lane));
+}
+
+async function clearLane(lane) {
+  const cookies = await cookiesFor(lane);
+  let removed = 0;
+  for (const cookie of cookies) {
+    try {
+      const details = {
+        url: cookieUrl(cookie),
+        name: cookie.name
+      };
+      if (cookie.storeId) {
+        details.storeId = cookie.storeId;
+      }
+      await browser.cookies.remove(details);
+      removed += 1;
+    } catch (error) {
+      // Keep clearing the rest.
+    }
+  }
+  return removed;
+}
+
 async function activeTab() {
   try {
     const tabs = await browser.tabs.query({});
@@ -59,41 +116,59 @@ async function activeTab() {
       return active || tabs[tabs.length - 1];
     }
   } catch (error) {
-    // Fall through to the implicit active tab.
+    // Fall through.
   }
   return null;
 }
 
-/* Inject code into the page. GeckoView does not always expose every session
- * through tabs.query, so fall back to the implicit active tab when needed. */
-async function runCode(code) {
-  const tab = await activeTab();
-  const options = { code: code, runAt: "document_start" };
-  if (tab && typeof tab.id === "number") {
+async function laneTab(lane) {
+  const domain = lane === "ig" ? "instagram.com" : "facebook.com";
+  // Wait briefly for the lane tab to reach its platform domain. Never fall
+  // back to an arbitrary active tab: that would run a command in the other
+  // lane's page and corrupt its form.
+  for (let attempt = 0; attempt < 30; attempt += 1) {
     try {
-      return await browser.tabs.executeScript(tab.id, options);
+      const tabs = await browser.tabs.query({});
+      const match = (tabs || []).find((tab) => String(tab.url || "").includes(domain));
+      if (match) {
+        return match;
+      }
     } catch (error) {
-      // Retry without an explicit tab id below.
+      return null;
     }
+    await new Promise((resolve) => setTimeout(resolve, 150));
   }
-  return browser.tabs.executeScript(options);
+  return null;
+}
+
+async function runCode(lane, code) {
+  const tab = await laneTab(lane);
+  if (!tab || typeof tab.id !== "number") {
+    throw new Error("lane tab not found: " + lane);
+  }
+  const results = await browser.tabs.executeScript(tab.id, {
+    code: code,
+    runAt: "document_start"
+  });
+  return results;
 }
 
 async function handleCommand(message) {
   const id = message && message.id;
   const op = message && message.op;
+  const lane = laneFor(message);
   try {
     if (op === "exec") {
       if (!message.code) {
         throw new Error("empty script");
       }
-      const results = await runCode(message.code);
+      const results = await runCode(lane, message.code);
       reply(id, Array.isArray(results) && results.length ? results[0] : null);
       return;
     }
     if (op === "cookies") {
-      const cookies = await browser.cookies.getAll({});
-      reply(id, (cookies || []).map((cookie) => ({
+      const cookies = await cookiesFor(lane);
+      reply(id, cookies.map((cookie) => ({
         name: cookie.name,
         value: cookie.value,
         domain: cookie.domain,
@@ -103,6 +178,10 @@ async function handleCommand(message) {
         session: cookie.session,
         expirationDate: cookie.expirationDate
       })));
+      return;
+    }
+    if (op === "clear") {
+      reply(id, await clearLane(lane));
       return;
     }
     if (op === "diag") {
@@ -115,7 +194,6 @@ async function handleCommand(message) {
       reply(id, {
         tabs: tabs.length,
         ids: tabs.map((tab) => tab.id),
-        active: tabs.filter((tab) => tab.active).length,
         urls: tabs.map((tab) => tab.url || "")
       });
       return;
@@ -126,8 +204,8 @@ async function handleCommand(message) {
   }
 }
 
-/* Drop images, fonts and media: the registration form is text + CSS and this
- * is the biggest page-load win on a phone connection. */
+/* Drop images, fonts and media: the forms are text + CSS and this is the
+ * biggest page-load win on a phone connection. */
 try {
   browser.webRequest.onBeforeRequest.addListener(
     function () {
