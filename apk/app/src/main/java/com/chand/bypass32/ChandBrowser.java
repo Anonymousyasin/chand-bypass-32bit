@@ -36,6 +36,14 @@ public final class ChandBrowser {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AtomicInteger SEQ = new AtomicInteger(1);
     private static final Map<Integer, Pending> PENDING = new ConcurrentHashMap<>();
+    private static final AtomicInteger UA_TURN = new AtomicInteger(0);
+    private static final String[] DESKTOP_UAS = {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:153.0) Gecko/20100101 Firefox/153.0",
+        "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:152.0) Gecko/20100101 Firefox/152.0"
+    };
 
     private static GeckoRuntime runtime;
     private static GeckoSession session;
@@ -105,8 +113,9 @@ public final class ChandBrowser {
 
         GeckoSessionSettings settings = new GeckoSessionSettings.Builder()
                 .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
+                .userAgentOverride(DESKTOP_UAS[Math.abs(UA_TURN.getAndIncrement()) % DESKTOP_UAS.length])
                 .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP)
-                .suspendMediaWhenInactive(true)
+                .suspendMediaWhenInactive(false)
                 .build();
         GeckoSession fresh = new GeckoSession(settings);
         fresh.setContentDelegate(new GeckoSession.ContentDelegate() {
@@ -315,6 +324,8 @@ public final class ChandBrowser {
                 ensureSessionOnMain();
                 if (session != null) {
                     session.setActive(true);
+                    session.getSettings().setUserAgentOverride(
+                            DESKTOP_UAS[Math.abs(UA_TURN.getAndIncrement()) % DESKTOP_UAS.length]);
                 }
             } catch (Throwable error) {
                 AppBridge.log("[!] reset failed: " + error + "\n");
