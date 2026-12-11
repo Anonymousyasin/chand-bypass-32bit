@@ -64,6 +64,11 @@ public class MainActivity extends Activity {
     private EditText checkField;
     private Button checkButton;
     private TextView checkView;
+    private TextView keeperStats;
+    private View pageCreate;
+    private View pageAccounts;
+    private Button tabCreate;
+    private Button tabAccounts;
     private GeckoView engineView;
 
     @Override
@@ -92,6 +97,11 @@ public class MainActivity extends Activity {
         checkField = findViewById(R.id.check_field);
         checkButton = findViewById(R.id.btn_check);
         checkView = findViewById(R.id.check_view);
+        keeperStats = findViewById(R.id.keeper_stats);
+        pageCreate = findViewById(R.id.page_create);
+        pageAccounts = findViewById(R.id.page_accounts);
+        tabCreate = findViewById(R.id.tab_create);
+        tabAccounts = findViewById(R.id.tab_accounts);
         engineView = findViewById(R.id.engine_view);
 
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
@@ -105,6 +115,10 @@ public class MainActivity extends Activity {
         });
         storageButton.setOnClickListener(v -> requestStorageAccess());
         checkButton.setOnClickListener(v -> checkUids());
+        tabCreate.setOnClickListener(v -> showTab(true));
+        tabAccounts.setOnClickListener(v -> showTab(false));
+        findViewById(R.id.btn_open_workbook).setOnClickListener(v ->
+                copyToClipboard("accounts.xlsx", AppBridge.workbookPath()));
         findViewById(R.id.btn_folder).setOnClickListener(v ->
                 copyToClipboard("chand folder", AppBridge.storageRoot()));
         findViewById(R.id.btn_workbook).setOnClickListener(v ->
@@ -142,6 +156,39 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private void showTab(boolean create) {
+        pageCreate.setVisibility(create ? View.VISIBLE : View.GONE);
+        pageAccounts.setVisibility(create ? View.GONE : View.VISIBLE);
+        tabCreate.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                getColor(create ? R.color.ember : R.color.ink)));
+        tabCreate.setTextColor(getColor(create ? R.color.ink : R.color.bone));
+        tabAccounts.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                getColor(create ? R.color.ink : R.color.ember)));
+        tabAccounts.setTextColor(getColor(create ? R.color.bone : R.color.ink));
+        if (!create) {
+            refreshKeeperStats();
+        }
+    }
+
+    private void refreshKeeperStats() {
+        final String path = checkField.getText().toString().trim().isEmpty()
+                ? AppBridge.workbookPath() : checkField.getText().toString().trim();
+        keeperStats.setText("reading ...");
+        new Thread(() -> {
+            String text;
+            try {
+                ensurePython(getApplicationContext());
+                text = String.valueOf(Python.getInstance()
+                        .getModule("chand_android")
+                        .callAttr("workbook_stats", path));
+            } catch (Throwable error) {
+                text = "workbook stats failed: " + error;
+            }
+            final String output = text;
+            runOnUiThread(() -> keeperStats.setText(output));
+        }, "chand-keeper-stats").start();
+    }
+
     private void checkUids() {
         if (AppBridge.isRunning()) {
             toast("Wait for the account run to finish");
@@ -170,6 +217,7 @@ public class MainActivity extends Activity {
                 checkView.setText(output);
                 checkButton.setEnabled(true);
                 checkButton.setText(getString(R.string.checker_button));
+                refreshKeeperStats();
             });
         }, "chand-uid-check").start();
     }

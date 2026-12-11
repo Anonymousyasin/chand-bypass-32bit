@@ -32,4 +32,10 @@
     <string name="checker_hint">/sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx</string>
     <string name="checker_button">Check UIDs</string>
     <string name="checker_idle">Paste a workbook path, then check which uids are alive or dead.</string>
+    <string name="keeper_eyebrow">ACCOUNT KEEPER</string>
+    <string name="keeper_title">accounts</string>
+    <string name="keeper_subtitle">Check every uid from a workbook against Facebook, and keep the record in one place.</string>
+    <string name="keeper_actions">WORKBOOK</string>
+    <string name="tab_create">Create</string>
+    <string name="tab_accounts">Accounts</string>
 </resources>

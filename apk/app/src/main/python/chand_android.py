@@ -165,34 +165,38 @@ _DEAD_MARKERS = (
 
 
 def _check_one(uid):
-    import re
+    import json as _json
     import urllib.error
+    import urllib.parse
     import urllib.request
-    url = "https://www.facebook.com/profile.php?id=" + str(uid)
+    first = str(uid).split("|")[0].strip()
+    if not first:
+        return "dead"
+    url = ("https://graph.facebook.com/%s/picture?redirect=false"
+           % urllib.parse.quote(first))
     request = urllib.request.Request(url, headers={
         "User-Agent": ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
                        "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"),
-        "Accept-Language": "en-US,en;q=0.9",
+        "Accept": "application/json",
     })
-    final = url
+    raw = ""
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            final = str(response.geturl() or url)
-            body = response.read(600000).decode("utf-8", "ignore")
+            raw = response.read(200000).decode("utf-8", "ignore")
     except urllib.error.HTTPError as exc:
-        body = exc.read(600000).decode("utf-8", "ignore")
+        raw = exc.read(200000).decode("utf-8", "ignore")
     except Exception:
         return "unknown"
-    low = body.lower()
-    if any(marker in low for marker in _DEAD_MARKERS):
-        return "dead"
-    if "login" in final.lower() or "checkpoint" in final.lower():
+    try:
+        data = _json.loads(raw)
+    except Exception:
         return "unknown"
-    title = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
-    text = (title.group(1).strip().lower() if title else "")
-    if text and "facebook" not in text and "log in" not in text:
+    payload = data.get("data") if isinstance(data, dict) else None
+    if isinstance(payload, dict) and payload.get("height"):
         return "alive"
-    return "unknown"
+    if isinstance(data, dict) and data.get("error"):
+        return "dead"
+    return "dead"
 
 
 def check_uids(path=""):
@@ -220,7 +224,7 @@ def check_uids(path=""):
     App.log("[*] uid check: %d uid(s) from %s\n" % (len(uids), path))
     counts = {"alive": 0, "dead": 0, "unknown": 0}
     lines = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=32) as pool:
         results = pool.map(_check_one, uids)
         for uid, state in zip(uids, results):
             counts[state] += 1
@@ -231,3 +235,23 @@ def check_uids(path=""):
         counts["alive"], counts["dead"], counts["unknown"], len(uids))
     App.log("[*] uid check done: %s\n" % summary)
     return summary + "\n\n" + "\n".join(lines)
+
+
+def workbook_stats(path=""):
+    core = _load_core()
+    path = str(path or "").strip() or str(App.workbookPath())
+    rows = core.xlsx_read(path)
+    if not rows:
+        return "no rows · " + path
+    header = [str(value).strip().lower() for value in rows[0]]
+    column = header.index("uid") if "uid" in header else 0
+    uids = set()
+    records = 0
+    for row in rows[1:]:
+        if any(str(value).strip() for value in row):
+            records += 1
+        if column < len(row):
+            uid = str(row[column]).strip()
+            if uid:
+                uids.add(uid)
+    return "%d records · %d unique uids · %s" % (records, len(uids), path)
