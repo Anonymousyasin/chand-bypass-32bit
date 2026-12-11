@@ -199,11 +199,48 @@ def _check_one(uid):
     return "dead"
 
 
+def _resolve_workbook(path):
+    path = str(path or "").strip() or str(App.workbookPath())
+    candidates = [path]
+    if path.startswith("/sdcard/"):
+        candidates.append("/storage/emulated/0/" + path[len("/sdcard/"):])
+    if path.startswith("/storage/emulated/0/"):
+        candidates.append("/sdcard/" + path[len("/storage/emulated/0/"):])
+    name = os.path.basename(path)
+    if name:
+        for base in (
+            "/storage/emulated/0/AUTO_CREATE_CHAND/exports",
+            "/sdcard/AUTO_CREATE_CHAND/exports",
+            "/storage/emulated/0/Download",
+            "/sdcard/Download",
+            "/storage/emulated/0",
+            "/sdcard",
+        ):
+            candidates.append(os.path.join(base, name))
+    for candidate in candidates:
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return path
+
+
+def _workbook_problem(path):
+    if not os.path.exists(path):
+        return ("file not found: %s\n(grant All files access, or put the workbook in "
+                "AUTO_CREATE_CHAND/exports)" % path)
+    if not os.access(path, os.R_OK):
+        return "permission denied reading: %s" % path
+    return ""
+
+
 def check_uids(path=""):
     _install_tee()
     from concurrent.futures import ThreadPoolExecutor
     core = _load_core()
-    path = str(path or "").strip() or str(App.workbookPath())
+    path = _resolve_workbook(path)
+    problem = _workbook_problem(path)
+    if problem:
+        App.log("[!] uid check: " + problem + "\n")
+        return problem
     rows = core.xlsx_read(path)
     if not rows:
         App.log("[!] uid check: no rows in %s\n" % path)
@@ -239,7 +276,10 @@ def check_uids(path=""):
 
 def workbook_stats(path=""):
     core = _load_core()
-    path = str(path or "").strip() or str(App.workbookPath())
+    path = _resolve_workbook(path)
+    problem = _workbook_problem(path)
+    if problem:
+        return problem
     rows = core.xlsx_read(path)
     if not rows:
         return "no rows · " + path
