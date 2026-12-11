@@ -8,8 +8,7 @@ let port = null;
 let connectTimer = null;
 
 const LANE_DOMAINS = {
-  fb: ["facebook.com", "facebook.net", "messenger.com", "fbcdn.net"],
-  ig: ["instagram.com", "cdninstagram.com"]
+  fb: ["facebook.com", "facebook.net", "messenger.com", "fbcdn.net"]
 };
 
 function connect() {
@@ -59,8 +58,7 @@ function fail(id, error) {
 }
 
 function laneFor(message) {
-  const lane = message && message.lane;
-  return lane === "ig" ? "ig" : "fb";
+  return "fb";
 }
 
 function laneDomains(lane) {
@@ -82,13 +80,14 @@ function cookieUrl(cookie) {
   return (cookie.secure ? "https://" : "http://") + host + path;
 }
 
-async function cookiesFor(lane) {
-  const cookies = await browser.cookies.getAll({});
+async function cookiesFor(lane, storeId) {
+  const query = storeId ? { storeId: storeId } : {};
+  const cookies = await browser.cookies.getAll(query);
   return (cookies || []).filter((cookie) => cookieForLane(cookie, lane));
 }
 
-async function clearLane(lane) {
-  const cookies = await cookiesFor(lane);
+async function clearLane(lane, storeId) {
+  const cookies = await cookiesFor(lane, storeId);
   let removed = 0;
   for (const cookie of cookies) {
     try {
@@ -96,8 +95,8 @@ async function clearLane(lane) {
         url: cookieUrl(cookie),
         name: cookie.name
       };
-      if (cookie.storeId) {
-        details.storeId = cookie.storeId;
+      if (storeId || cookie.storeId) {
+        details.storeId = storeId || cookie.storeId;
       }
       await browser.cookies.remove(details);
       removed += 1;
@@ -108,50 +107,33 @@ async function clearLane(lane) {
   return removed;
 }
 
-async function activeTab() {
-  try {
-    const tabs = await browser.tabs.query({});
-    if (tabs && tabs.length) {
-      const active = tabs.find((tab) => tab.active);
-      return active || tabs[tabs.length - 1];
-    }
-  } catch (error) {
-    // Fall through.
+/* Content scripts call this so their own tab's cookieStoreId is used. */
+browser.runtime.onMessage.addListener((message, sender) => {
+  if (!message || !message.chandCookieOp) {
+    return undefined;
   }
-  return null;
-}
-
-async function laneTab(lane) {
-  const domain = lane === "ig" ? "instagram.com" : "facebook.com";
-  // Wait briefly for the lane tab to reach its platform domain. Never fall
-  // back to an arbitrary active tab: that would run a command in the other
-  // lane's page and corrupt its form.
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    try {
-      const tabs = await browser.tabs.query({});
-      const match = (tabs || []).find((tab) => String(tab.url || "").includes(domain));
-      if (match) {
-        return match;
-      }
-    } catch (error) {
-      return null;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 150));
+  const tab = sender && sender.tab;
+  const storeId = tab && tab.cookieStoreId;
+  if (!storeId) {
+    return Promise.reject(new Error("no cookie store for page"));
   }
-  return null;
-}
-
-async function runCode(lane, code) {
-  const tab = await laneTab(lane);
-  if (!tab || typeof tab.id !== "number") {
-    throw new Error("lane tab not found: " + lane);
+  if (message.chandCookieOp === "cookies") {
+    return cookiesFor("fb", storeId).then((cookies) => cookies.map((cookie) => ({
+      name: cookie.name,
+      value: cookie.value,
+      domain: cookie.domain,
+      path: cookie.path,
+      secure: cookie.secure,
+      httpOnly: cookie.httpOnly,
+      session: cookie.session,
+      expirationDate: cookie.expirationDate
+    })));
   }
-  const results = await browser.tabs.executeScript(tab.id, {
-    code: code,
-    runAt: "document_start"
-  });
-  return results;
-}
+  if (message.chandCookieOp === "clear") {
+    return clearLane("fb", storeId);
+  }
+  return Promise.reject(new Error("unknown cookie op"));
+});
 
 async function handleCommand(message) {
   const id = message && message.id;
@@ -159,12 +141,7 @@ async function handleCommand(message) {
   const lane = laneFor(message);
   try {
     if (op === "exec") {
-      if (!message.code) {
-        throw new Error("empty script");
-      }
-      const results = await runCode(lane, message.code);
-      reply(id, Array.isArray(results) && results.length ? results[0] : null);
-      return;
+      throw new Error("exec requires a page bridge");
     }
     if (op === "cookies") {
       const cookies = await cookiesFor(lane);

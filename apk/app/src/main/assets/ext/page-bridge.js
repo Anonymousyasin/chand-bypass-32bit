@@ -43,6 +43,14 @@
   async function run(message) {
     const id = message && message.id;
     try {
+      const op = message && message.op;
+      if (op === "cookies" || op === "clear") {
+        // The content script knows its own tab, so the background can read the
+        // exact cookie store for this worker instead of the default jar.
+        const value = await browser.runtime.sendMessage({ chandCookieOp: op });
+        send(id, true, value);
+        return;
+      }
       let value = (0, eval)(String(message.code || ""));
       if (value && typeof value.then === "function") {
         value = await value;

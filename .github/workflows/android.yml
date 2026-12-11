@@ -124,4 +124,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.apk \
             --title "chand standalone ${GITHUB_REF_NAME#v}" \
-            --notes "Standalone APK: embedded Python and Firefox engine, mail.tm inboxes, 2FA capture. Facebook and Instagram run in parallel and write exports/accounts.xlsx (uid, pass, 2fa, cookies) and exports/instagram.xlsx (username, password, 2fa, cookies). Built from ${GITHUB_SHA}."
+            --notes "Standalone APK: embedded Python and Firefox engine, mail.tm inboxes, 2FA capture. Facebook signups run in 5 parallel workers by default (1-10, configurable in the app); every worker uses an isolated GeckoView session and cookie context, so batches finish about five times faster than a single lane. Output is one workbook, exports/accounts.xlsx (uid, pass, 2fa, cookies). Instagram support was removed. Built from ${GITHUB_SHA}."

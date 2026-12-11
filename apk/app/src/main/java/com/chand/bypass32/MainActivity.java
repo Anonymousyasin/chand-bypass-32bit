@@ -53,7 +53,7 @@ public class MainActivity extends Activity {
     private TextView logView;
     private ScrollView logScroll;
     private EditText countField;
-    private EditText igCountField;
+    private EditText workerField;
     private EditText passwordField;
     private Button startButton;
     private Button stopButton;
@@ -75,7 +75,6 @@ public class MainActivity extends Activity {
     private Button tabCreate;
     private Button tabAccounts;
     private GeckoView engineView;
-    private GeckoView igEngineView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -88,7 +87,7 @@ public class MainActivity extends Activity {
         logView = findViewById(R.id.log_view);
         logScroll = findViewById(R.id.log_scroll);
         countField = findViewById(R.id.count_field);
-        igCountField = findViewById(R.id.ig_count_field);
+        workerField = findViewById(R.id.worker_field);
         passwordField = findViewById(R.id.password_field);
         startButton = findViewById(R.id.btn_run);
         stopButton = findViewById(R.id.btn_stop);
@@ -110,12 +109,11 @@ public class MainActivity extends Activity {
         tabCreate = findViewById(R.id.tab_create);
         tabAccounts = findViewById(R.id.tab_accounts);
         engineView = findViewById(R.id.engine_view);
-        igEngineView = findViewById(R.id.ig_engine_view);
 
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
         countField.setInputType(InputType.TYPE_CLASS_NUMBER);
-        igCountField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
-        igCountField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        workerField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
+        workerField.setInputType(InputType.TYPE_CLASS_NUMBER);
 
         startButton.setOnClickListener(v -> beginRun());
         stopButton.setOnClickListener(v -> {
@@ -133,14 +131,12 @@ public class MainActivity extends Activity {
                 copyToClipboard("chand folder", AppBridge.storageRoot()));
         findViewById(R.id.btn_workbook).setOnClickListener(v ->
                 copyToClipboard("accounts.xlsx", AppBridge.workbookPath()));
-        findViewById(R.id.btn_ig_workbook).setOnClickListener(v ->
-                copyToClipboard("instagram.xlsx", AppBridge.instagramWorkbookPath()));
         findViewById(R.id.btn_github).setOnClickListener(v ->
                 openUrl("https://github.com/Anonymousyasin/chand-bypass-32bit"));
 
         setStatus("Starting the embedded engine ...");
         AppBridge.attach(this);
-        ChandBrowser.attach(this, engineView, igEngineView);
+        ChandBrowser.attach(this, engineView);
         updateStorageUi();
     }
 
@@ -264,13 +260,11 @@ public class MainActivity extends Activity {
         boolean external = AppBridge.externalStorageGranted();
         if (external) {
             storageLine.setText(getString(R.string.storage_external)
-                    + "\n" + AppBridge.workbookPath()
-                    + "\n" + AppBridge.instagramWorkbookPath());
+                    + "\n" + AppBridge.workbookPath());
             storageButton.setVisibility(View.GONE);
         } else {
             storageLine.setText(getString(R.string.storage_private)
-                    + "\n\n" + AppBridge.workbookPath()
-                    + "\n" + AppBridge.instagramWorkbookPath());
+                    + "\n\n" + AppBridge.workbookPath());
             storageButton.setVisibility(View.VISIBLE);
         }
     }
@@ -346,9 +340,9 @@ public class MainActivity extends Activity {
         }
         requestBatteryExemption();
         final int count = readCount(countField, 0);
-        final int igCount = readCount(igCountField, 0);
-        if (count == 0 && igCount == 0) {
-            toast("Set a Facebook or Instagram account count");
+        final int workers = Math.max(1, Math.min(10, readCount(workerField, 5)));
+        if (count == 0) {
+            toast("Set a Facebook account count");
             return;
         }
         final String password = passwordField.getText().toString().trim();
@@ -363,7 +357,7 @@ public class MainActivity extends Activity {
         startButton.setEnabled(false);
         stopButton.setEnabled(true);
         stopButton.setText(getString(R.string.stop));
-        setStatus("Starting Python and opening the registration page ...");
+        setStatus("Starting Python and opening " + workers + " registration lanes ...");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         RunService.start(getApplicationContext());
 
@@ -372,7 +366,7 @@ public class MainActivity extends Activity {
                 ensurePython(getApplicationContext());
                 Python.getInstance()
                         .getModule("chand_android")
-                        .callAttr("run", count, password, igCount);
+                        .callAttr("run", count, password, workers);
             } catch (Throwable error) {
                 String trace = Log.getStackTraceString(error);
                 AppBridge.log("\n[!] java: " + trace + "\n");
@@ -413,41 +407,25 @@ public class MainActivity extends Activity {
         int made = 0;
         int target = 0;
         int attempt = 0;
-        int igMade = 0;
-        int igTarget = 0;
-        java.util.regex.Matcher counts =
-                java.util.regex.Pattern.compile("\\[fb\\]\\s+\\[(\\d+)/(\\d+)\\]").matcher(log);
-        while (counts.find()) {
-            made = Integer.parseInt(counts.group(1));
-            target = Integer.parseInt(counts.group(2));
-        }
-        java.util.regex.Matcher igCounts =
-                java.util.regex.Pattern.compile("\\[ig\\]\\s+\\[(\\d+)/(\\d+)\\]").matcher(log);
-        while (igCounts.find()) {
-            igMade = Integer.parseInt(igCounts.group(1));
-            igTarget = Integer.parseInt(igCounts.group(2));
+        // Only landed lines carry the global made counter; worker start lines show
+        // a slot number that goes down as other workers finish, so ignore them.
+        java.util.regex.Matcher landed = java.util.regex.Pattern
+                .compile("\\[fb\\]\\s+\\[(\\d+)/(\\d+)\\]\\s+w\\d+\\s+landed").matcher(log);
+        while (landed.find()) {
+            made = Math.max(made, Integer.parseInt(landed.group(1)));
+            target = Integer.parseInt(landed.group(2));
         }
         java.util.regex.Matcher tries =
-                java.util.regex.Pattern.compile("attempt (\\d+)/(\\d+)").matcher(log);
+                java.util.regex.Pattern.compile("attempt (\\d+)/").matcher(log);
         while (tries.find()) {
-            attempt = Integer.parseInt(tries.group(1));
+            attempt = Math.max(attempt, Integer.parseInt(tries.group(1)));
         }
         long elapsedMs = Math.max(0, System.currentTimeMillis() - runStartedAt);
         double seconds = elapsedMs / 1000.0;
-        int done = Math.max(0, made - 1) + Math.max(0, igMade - 1);
-        String avg = done > 0
-                ? String.format(java.util.Locale.US, "%.1fs avg", seconds / done)
+        String avg = made > 0
+                ? String.format(java.util.Locale.US, "%.1fs avg", seconds / made)
                 : String.format(java.util.Locale.US, "%.0fs", seconds);
-        StringBuilder progress = new StringBuilder();
-        if (target > 0) {
-            progress.append("fb ").append(made).append("/").append(target);
-        }
-        if (igTarget > 0) {
-            if (progress.length() > 0) {
-                progress.append(" · ");
-            }
-            progress.append("ig ").append(igMade).append("/").append(igTarget);
-        }
+        String progress = target > 0 ? "fb " + made + "/" + target : "starting";
         String line = progress + " · attempt " + attempt + " · " + avg;
         setStatus(line);
         long now = System.currentTimeMillis();
@@ -505,24 +483,15 @@ public class MainActivity extends Activity {
         int target = result.optInt("target", made);
         int seconds = result.optInt("seconds", 0);
         int attempts = result.optInt("attempts", 0);
-        JSONObject lanes = result.optJSONObject("lanes");
-        String detail = "";
-        if (lanes != null) {
-            JSONObject fb = lanes.optJSONObject("facebook");
-            JSONObject ig = lanes.optJSONObject("instagram");
-            if (fb != null) {
-                detail += "fb " + fb.optInt("made", 0) + "/" + fb.optInt("target", 0);
-            }
-            if (ig != null) {
-                if (!detail.isEmpty()) {
-                    detail += " · ";
-                }
-                detail += "ig " + ig.optInt("made", 0) + "/" + ig.optInt("target", 0);
-            }
+        int workers = result.optInt("workers", 0);
+        double perMinute = result.optDouble("per_minute", 0);
+        String detail = "fb " + made + "/" + target;
+        if (workers > 0) {
+            detail += " · " + workers + " workers";
         }
-        String total = detail.isEmpty() ? made + "/" + target : detail;
-        setStatus("Done: " + total + " accounts in " + seconds + "s ("
-                + attempts + " attempt" + (attempts == 1 ? "" : "s") + ")");
+        setStatus("Done: " + detail + " in " + seconds + "s ("
+                + attempts + " attempt" + (attempts == 1 ? "" : "s")
+                + ", " + String.format(java.util.Locale.US, "%.1f/min", perMinute) + ")");
     }
 
     @Override

@@ -24,8 +24,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Turns GeckoView plus the bundled WebExtension into small, WebDriver-shaped
- * command pipes. One GeckoSession (and one bridge port) exists per platform
- * lane, so Facebook and Instagram can run at the same time.
+ * command pipes. One GeckoSession (and one bridge port) exists per Facebook
+ * worker lane, so several signups can run at the same time with isolated
+ * cookie jars.
  */
 public final class ChandBrowser {
 
@@ -138,24 +139,17 @@ public final class ChandBrowser {
                             if (lane.port == source) {
                                 lane.port = null;
                                 lane.portLatch = new CountDownLatch(1);
+                                failPending(lane.key);
                             }
-                            failPending(lane.key);
                         }
                     });
                 }
             };
 
     public static void attach(Activity activity, GeckoView facebookView) {
-        attach(activity, facebookView, null);
-    }
-
-    public static void attach(Activity activity, GeckoView facebookView, GeckoView instagramView) {
         final Context app = activity.getApplicationContext();
         if (facebookView != null) {
-            VIEWS.put("fb", facebookView);
-        }
-        if (instagramView != null) {
-            VIEWS.put("ig", instagramView);
+            VIEWS.put("fb0", facebookView);
         }
         MAIN.post(() -> {
             try {
@@ -169,21 +163,29 @@ public final class ChandBrowser {
                             .build();
                     runtime = GeckoRuntime.create(app, settings);
                 }
-                Lane facebook = ensureLaneOnMain("fb");
+                Lane facebook = ensureLaneOnMain("fb0");
                 if (facebookView != null && facebook.session != null
                         && facebookView.getSession() != facebook.session) {
                     facebookView.setSession(facebook.session);
                 }
-                // Both lanes are opened at startup so neither platform can ever
-                // navigate into a lane that was never created.
-                Lane instagram = ensureLaneOnMain("ig");
-                if (instagramView != null && instagram.session != null
-                        && instagramView.getSession() != instagram.session) {
-                    instagramView.setSession(instagram.session);
-                }
                 installExtension();
             } catch (Throwable error) {
                 AppBridge.log("[!] engine init failed: " + error + "\n");
+            }
+        });
+    }
+
+    /** Open every worker lane up front so navigation never races session creation. */
+    public static void prepare(int workers) {
+        final int count = Math.max(1, Math.min(10, workers));
+        MAIN.post(() -> {
+            try {
+                for (int index = 0; index < count; index += 1) {
+                    ensureLaneOnMain("fb" + index);
+                }
+                installExtension();
+            } catch (Throwable error) {
+                AppBridge.log("[!] lane prepare failed: " + error + "\n");
             }
         });
     }
@@ -236,6 +238,7 @@ public final class ChandBrowser {
         }
 
         GeckoSessionSettings settings = new GeckoSessionSettings.Builder()
+                .contextId("chand-" + lane.key)
                 .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
                 .userAgentOverride(DESKTOP_UAS[Math.abs(UA_TURN.getAndIncrement()) % DESKTOP_UAS.length])
                 .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP)
@@ -276,6 +279,14 @@ public final class ChandBrowser {
             @Override
             public void onPageStart(GeckoSession progressSession, String url) {
                 lane.pageStarted = true;
+                // A new document gets a new page port. Drop the previous one
+                // so commands wait for the content script instead of posting
+                // into a destroyed context.
+                if (lane.port != null) {
+                    lane.port = null;
+                    lane.portLatch = new CountDownLatch(1);
+                    failPending(lane.key);
+                }
             }
 
             @Override
@@ -358,18 +369,18 @@ public final class ChandBrowser {
     }
 
     public static boolean alive() {
-        return alive("fb");
+        return alive("fb0");
     }
 
     private static Lane lane(String key) {
-        return LANES.get(key == null || key.isEmpty() ? "fb" : key);
+        return LANES.get(key == null || key.isEmpty() ? "fb0" : key);
     }
 
     public static void navigate(String laneKey, String url) {
         if (url == null || url.isEmpty()) {
             return;
         }
-        final String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
+        final String key = laneKey == null || laneKey.isEmpty() ? "fb0" : laneKey;
         MAIN.post(() -> {
             try {
                 Lane lane = LANES.get(key);
@@ -380,8 +391,6 @@ public final class ChandBrowser {
                 if (lane.session == null) {
                     return;
                 }
-                lane.port = null;
-                lane.portLatch = new CountDownLatch(1);
                 lane.pageStarted = false;
                 lane.url = url;
                 lane.session.setActive(true);
@@ -436,58 +445,103 @@ public final class ChandBrowser {
     }
 
     public static String url() {
-        return url("fb");
+        return url("fb0");
     }
 
     public static void clearCookies(String laneKey) {
-        String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
-        try {
-            JSONObject payload = new JSONObject();
-            payload.put("lane", key);
-            command(controlPort, "clear", null, payload, 30000, key);
-        } catch (Throwable error) {
-            AppBridge.log("[!] cookie clear failed (" + key + "): " + error + "\n");
-        }
+        reset(laneKey);
     }
 
     public static void clearCookies() {
-        clearCookies("fb");
+        clearCookies("fb0");
     }
 
-    /** Rotate the lane user-agent and wipe only that platform's cookies. */
+    /** Close the lane session, wipe its context storage, then open a fresh one. */
     public static void reset(String laneKey) {
-        final String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
+        final String key = laneKey == null || laneKey.isEmpty() ? "fb0" : laneKey;
+        final CountDownLatch done = new CountDownLatch(1);
         MAIN.post(() -> {
             try {
                 Lane lane = LANES.get(key);
                 if (lane == null) {
                     lane = ensureLaneOnMain(key);
                 }
-                ensureSessionOnMain(lane);
-                if (lane.session != null) {
-                    lane.session.setActive(true);
-                    lane.session.getSettings().setUserAgentOverride(
-                            DESKTOP_UAS[Math.abs(UA_TURN.getAndIncrement()) % DESKTOP_UAS.length]);
+                closeLaneSession(lane);
+                final Lane target = lane;
+                if (runtime == null) {
+                    ensureSessionOnMain(target);
+                    done.countDown();
+                    return;
                 }
+                // StorageController is the only reliable way to empty a context
+                // before a session exists; doing it while open lets pages race
+                // the wipe and re-write their old cookies.
+                runtime.getStorageController()
+                        .clearDataForSessionContext("chand-" + key)
+                        .accept(
+                                value -> {
+                                    ensureSessionOnMain(target);
+                                    done.countDown();
+                                },
+                                error -> {
+                                    AppBridge.log("[!] context clear failed (" + key + "): "
+                                            + error + "\n");
+                                    ensureSessionOnMain(target);
+                                    done.countDown();
+                                });
             } catch (Throwable error) {
                 AppBridge.log("[!] reset failed (" + key + "): " + error + "\n");
+                done.countDown();
             }
         });
-        clearCookies(key);
+        try {
+            if (!done.await(20, TimeUnit.SECONDS)) {
+                AppBridge.log("[!] reset timeout (" + key + ")\n");
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void closeLaneSession(Lane lane) {
+        try {
+            if (lane.session != null) {
+                try {
+                    lane.session.setActive(false);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    lane.session.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        } finally {
+            lane.session = null;
+            lane.open = false;
+            lane.crashed = false;
+            lane.port = null;
+            lane.portLatch = new CountDownLatch(1);
+            lane.url = "about:blank";
+            failPending(lane.key);
+        }
     }
 
     public static void reset() {
-        reset("fb");
+        reset("fb0");
     }
 
     public static String cookies(String laneKey) {
-        String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
+        String key = laneKey == null || laneKey.isEmpty() ? "fb0" : laneKey;
         JSONObject payload = new JSONObject();
         try {
             payload.put("lane", key);
         } catch (Exception ignored) {
         }
-        Object value = command(controlPort, "cookies", null, payload, 30000, key);
+        WebExtension.Port pagePort = portForLane(key, 8000);
+        if (pagePort == null) {
+            throw new RuntimeException("lane page bridge not ready: " + key);
+        }
+        Object value = command(pagePort, "cookies", null, payload, 30000, key);
         if (value == null || value == JSONObject.NULL) {
             return "[]";
         }
@@ -502,7 +556,7 @@ public final class ChandBrowser {
     }
 
     public static String cookies() {
-        return cookies("fb");
+        return cookies("fb0");
     }
 
     /** Ask the extension what it can see; surfaced in the app log while testing. */
@@ -531,7 +585,7 @@ public final class ChandBrowser {
 
     public static String exec(String laneKey, String code, String argsJson,
                               long timeoutMs, boolean async) {
-        final String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
+        final String key = laneKey == null || laneKey.isEmpty() ? "fb0" : laneKey;
         String args = (argsJson == null || argsJson.trim().isEmpty()) ? "[]" : argsJson;
         String wrapped;
         if (async) {
@@ -549,21 +603,19 @@ public final class ChandBrowser {
         }
         long waitMs = Math.min(Math.max(4000, timeoutMs), 30000);
         WebExtension.Port pagePort = portForLane(key, waitMs);
-        if (pagePort != null) {
-            Object value = command(pagePort, "exec", wrapped, payload, timeoutMs, key);
-            return jsonText(value);
+        if (pagePort == null) {
+            throw new RuntimeException("lane page bridge not ready: " + key);
         }
-        // Fallback: the background page targets the lane tab by URL.
-        Object value = command(controlPort, "exec", wrapped, payload, timeoutMs, key);
+        Object value = command(pagePort, "exec", wrapped, payload, timeoutMs, key);
         return jsonText(value);
     }
 
     public static String exec(String code, String argsJson, long timeoutMs) {
-        return exec("fb", code, argsJson, timeoutMs, false);
+        return exec("fb0", code, argsJson, timeoutMs, false);
     }
 
     public static String exec(String code, String argsJson, long timeoutMs, boolean async) {
-        return exec("fb", code, argsJson, timeoutMs, async);
+        return exec("fb0", code, argsJson, timeoutMs, async);
     }
 
     private static WebExtension.Port portForLane(String key, long timeoutMs) {
@@ -576,6 +628,10 @@ public final class ChandBrowser {
         }
         try {
             CountDownLatch latch = lane.portLatch;
+            if (latch.getCount() == 0) {
+                lane.portLatch = new CountDownLatch(1);
+                latch = lane.portLatch;
+            }
             latch.await(Math.max(1000, timeoutMs), TimeUnit.MILLISECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();

@@ -53,15 +53,15 @@ def _install_tee():
 
 
 def exec_js(lane, code, args_json="[]", timeout_ms=25000, async_=False):
-    raw = Bridge.exec(str(lane or "fb"), str(code), str(args_json),
+    raw = Bridge.exec(str(lane or "fb0"), str(code), str(args_json),
                       int(timeout_ms), bool(async_))
     if raw is None:
         return None
     return json.loads(str(raw))
 
 
-def cookies(lane="fb"):
-    raw = Bridge.cookies(str(lane or "fb"))
+def cookies(lane="fb0"):
+    raw = Bridge.cookies(str(lane or "fb0"))
     return json.loads(str(raw or "[]"))
 
 
@@ -70,23 +70,30 @@ def diag():
 
 
 def navigate(lane, url):
-    Bridge.navigate(str(lane or "fb"), str(url))
+    Bridge.navigate(str(lane or "fb0"), str(url))
 
 
-def url(lane="fb"):
-    return str(Bridge.url(str(lane or "fb")) or "")
+def url(lane="fb0"):
+    return str(Bridge.url(str(lane or "fb0")) or "")
 
 
-def clear_cookies(lane="fb"):
-    Bridge.clearCookies(str(lane or "fb"))
+def clear_cookies(lane="fb0"):
+    Bridge.clearCookies(str(lane or "fb0"))
 
 
-def reset(lane="fb"):
-    Bridge.reset(str(lane or "fb"))
+def reset(lane="fb0"):
+    Bridge.reset(str(lane or "fb0"))
 
 
-def alive(lane="fb"):
-    return bool(Bridge.alive(str(lane or "fb")))
+def alive(lane="fb0"):
+    return bool(Bridge.alive(str(lane or "fb0")))
+
+
+def prepare(workers):
+    try:
+        Bridge.prepare(int(workers))
+    except Exception:
+        pass
 
 
 def stopped():
@@ -109,12 +116,12 @@ def _load_core():
     return importlib.import_module("chand_bypass")
 
 
-def run(count=1, password="", ig_count=0):
+def run(count=1, password="", workers=5):
     _install_tee()
     try:
         count = max(0, min(10000, int(count)))
-        ig_count = max(0, min(10000, int(ig_count)))
-        if count == 0 and ig_count == 0:
+        workers = max(1, min(10, int(workers or 1)))
+        if count == 0:
             count = 1
         password = str(password or "")
         App.state("Warming up the embedded engine")
@@ -134,8 +141,7 @@ def run(count=1, password="", ig_count=0):
             "confirm_mode": "landed",
             "xlsx": True,
             "xlsx_path": "exports/accounts.xlsx",
-            "ig_xlsx_path": "exports/instagram.xlsx",
-            "ig_count": ig_count,
+            "workers": workers,
             "twofa_enroll": True,
             "profile_picture": False,
             "reuse_attempts": 2,
@@ -148,13 +154,8 @@ def run(count=1, password="", ig_count=0):
                 App.log("[!] All files access not granted; writing to app-private storage\n")
         except Exception:
             pass
-        pieces = []
-        if count:
-            pieces.append("%d facebook" % count)
-        if ig_count:
-            pieces.append("%d instagram" % ig_count)
-        App.state("Creating " + " + ".join(pieces) + " account(s) in parallel")
-        result = core.quick_create_both(cfg, count, ig_count, password)
+        App.state("Creating %d facebook account(s) across %d workers" % (count, workers))
+        result = core.quick_create_parallel(cfg, count, password, workers)
         App.finished(json.dumps(result))
     except Exception:
         text = traceback.format_exc()
@@ -210,45 +211,6 @@ def _check_one(uid):
     return "dead"
 
 
-def _check_one_ig(username):
-    import json as _json
-    import urllib.error
-    import urllib.parse
-    import urllib.request
-    name = str(username).split("|")[0].strip().lstrip("@")
-    if not name:
-        return "dead"
-    url = ("https://i.instagram.com/api/v1/users/web_profile_info/?username="
-           + urllib.parse.quote(name))
-    request = urllib.request.Request(url, headers={
-        "User-Agent": ("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
-                       "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"),
-        "X-IG-App-ID": "936619743392459",
-        "Accept": "*/*",
-    })
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            raw = response.read(400000).decode("utf-8", "ignore")
-            status = response.status
-    except urllib.error.HTTPError as exc:
-        raw = exc.read(400000).decode("utf-8", "ignore")
-        status = exc.code
-    except Exception:
-        return "unknown"
-    if status == 404:
-        return "dead"
-    try:
-        data = _json.loads(raw)
-    except Exception:
-        return "unknown"
-    user = (data.get("data") or {}).get("user") if isinstance(data, dict) else None
-    if isinstance(user, dict) and (user.get("username") or user.get("id")):
-        return "alive"
-    if isinstance(data, dict) and data.get("status") == "ok":
-        return "dead"
-    return "unknown"
-
-
 def _resolve_workbook(path):
     path = str(path or "").strip() or str(App.workbookPath())
     candidates = [path]
@@ -296,8 +258,8 @@ def check_uids(path=""):
         App.log("[!] check: no rows in %s\n" % path)
         return "no rows in " + path
     header = [str(value).strip().lower() for value in rows[0]]
-    kind = "instagram" if "username" in header else "facebook"
-    key_name = "username" if kind == "instagram" else "uid"
+    kind = "facebook"
+    key_name = "uid"
     column = header.index(key_name) if key_name in header else 0
     accounts = []
     seen = set()
@@ -314,7 +276,7 @@ def check_uids(path=""):
     counts = {"alive": 0, "dead": 0, "unknown": 0}
     states = {}
     lines = []
-    checker = _check_one_ig if kind == "instagram" else _check_one
+    checker = _check_one
     with ThreadPoolExecutor(max_workers=32) as pool:
         results = pool.map(checker, accounts)
         for account, state in zip(accounts, results):
@@ -356,7 +318,7 @@ def workbook_stats(path=""):
     if not rows:
         return "no rows · " + path
     header = [str(value).strip().lower() for value in rows[0]]
-    key_name = "username" if "username" in header else "uid"
+    key_name = "uid"
     column = header.index(key_name) if key_name in header else 0
     keys = set()
     records = 0
@@ -367,5 +329,4 @@ def workbook_stats(path=""):
             key = str(row[column]).strip()
             if key:
                 keys.add(key)
-    return "%d records · %d unique %s · %s" % (
-        records, len(keys), "usernames" if key_name == "username" else "uids", path)
+    return "%d records · %d unique uids · %s" % (records, len(keys), path)
