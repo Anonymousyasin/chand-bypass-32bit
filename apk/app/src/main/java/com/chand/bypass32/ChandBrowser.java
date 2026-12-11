@@ -174,8 +174,10 @@ public final class ChandBrowser {
                         && facebookView.getSession() != facebook.session) {
                     facebookView.setSession(facebook.session);
                 }
-                Lane instagram = LANES.get("ig");
-                if (instagramView != null && instagram != null && instagram.session != null
+                // Both lanes are opened at startup so neither platform can ever
+                // navigate into a lane that was never created.
+                Lane instagram = ensureLaneOnMain("ig");
+                if (instagramView != null && instagram.session != null
                         && instagramView.getSession() != instagram.session) {
                     instagramView.setSession(instagram.session);
                 }
@@ -367,12 +369,13 @@ public final class ChandBrowser {
         if (url == null || url.isEmpty()) {
             return;
         }
-        final Lane lane = lane(laneKey);
-        if (lane == null) {
-            return;
-        }
+        final String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
         MAIN.post(() -> {
             try {
+                Lane lane = LANES.get(key);
+                if (lane == null) {
+                    lane = ensureLaneOnMain(key);
+                }
                 ensureSessionOnMain(lane);
                 if (lane.session == null) {
                     return;
@@ -385,7 +388,7 @@ public final class ChandBrowser {
                 lane.session.loadUri(url);
                 retryLoad(lane, 0);
             } catch (Throwable error) {
-                AppBridge.log("[!] navigate failed (" + lane.key + "): " + error + "\n");
+                AppBridge.log("[!] navigate failed (" + key + "): " + error + "\n");
             }
         });
     }
@@ -454,12 +457,12 @@ public final class ChandBrowser {
     /** Rotate the lane user-agent and wipe only that platform's cookies. */
     public static void reset(String laneKey) {
         final String key = laneKey == null || laneKey.isEmpty() ? "fb" : laneKey;
-        final Lane lane = lane(key);
-        if (lane == null) {
-            return;
-        }
         MAIN.post(() -> {
             try {
+                Lane lane = LANES.get(key);
+                if (lane == null) {
+                    lane = ensureLaneOnMain(key);
+                }
                 ensureSessionOnMain(lane);
                 if (lane.session != null) {
                     lane.session.setActive(true);
