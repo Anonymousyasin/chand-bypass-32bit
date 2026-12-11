@@ -2388,6 +2388,16 @@ def quick_create(cfg, target, shared_password=""):
     made = confirmed_total = created_total = attempts = 0
     misses = 0
     started = time.time()
+    prefetched = None
+
+    def new_inbox():
+        return start_mailbox(
+            cfg.get("mail", "mailtm"),
+            os.environ.get("CHAND_IMAP_USER", ""),
+            os.environ.get("CHAND_IMAP_PASS", ""),
+            os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"),
+        )
+
     while (made < target and attempts < cap
            and not (ANDROID_EMBEDDED and _ANDROID is not None and _ANDROID.stopped())):
         attempts += 1
@@ -2396,12 +2406,8 @@ def quick_create(cfg, target, shared_password=""):
         print(f"  {paint(f'[{made + 1}/{target}]', Palette.MUTED)} attempt {attempts}/{cap}")
         mailbox = None
         try:
-            mailbox = start_mailbox(
-                cfg.get("mail", "mailtm"),
-                os.environ.get("CHAND_IMAP_USER", ""),
-                os.environ.get("CHAND_IMAP_PASS", ""),
-                os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"),
-            )
+            mailbox = prefetched or new_inbox()
+            prefetched = None
             print(field("inbox", "creating in background ..."))
             first, last, sex, dob = pick_identity()
             password = shared_password or random_password()
@@ -2437,6 +2443,8 @@ def quick_create(cfg, target, shared_password=""):
             misses += 1
             print(f"  {paint('error', Palette.CLAY)} {paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
             time.sleep(min(10, 2 * misses))
+        if made < target and attempts < cap and prefetched is None:
+            prefetched = new_inbox()
     elapsed = max(1, round(time.time() - started))
     return {
         "made": made,

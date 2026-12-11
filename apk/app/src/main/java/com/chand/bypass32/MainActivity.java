@@ -35,6 +35,9 @@ public class MainActivity extends Activity {
     private static final int REQUEST_WRITE_STORAGE = 4101;
     private static final int REQUEST_NOTIFICATIONS = 4102;
     private final Handler keepHandler = new Handler(Looper.getMainLooper());
+    private long runStartedAt = 0L;
+    private long lastNotifyAt = 0L;
+    private String lastNotifyText = "";
     private final Runnable keepTick = new Runnable() {
         @Override
         public void run() {
@@ -336,6 +339,9 @@ public class MainActivity extends Activity {
         final String password = passwordField.getText().toString().trim();
         AppBridge.clearStop();
         AppBridge.setRunning(true);
+        runStartedAt = System.currentTimeMillis();
+        lastNotifyAt = 0L;
+        lastNotifyText = "";
         AppBridge.clearLog();
         logView.setText("");
         detailCard.setVisibility(View.GONE);
@@ -373,6 +379,7 @@ public class MainActivity extends Activity {
         startButton.setEnabled(!running);
         stopButton.setEnabled(running && !stopping);
         stopButton.setText(stopping ? "Stopping" : getString(R.string.stop));
+        updateLiveStatus(log);
     }
 
     public void appendLog(String text) {
@@ -381,6 +388,42 @@ public class MainActivity extends Activity {
         }
         logView.setText(text);
         scrollLogToBottom();
+        updateLiveStatus(text);
+    }
+
+    private void updateLiveStatus(String log) {
+        if (!AppBridge.isRunning() || log == null) {
+            return;
+        }
+        int made = 0;
+        int target = 0;
+        int attempt = 0;
+        java.util.regex.Matcher counts =
+                java.util.regex.Pattern.compile("\\[(\\d+)/(\\d+)\\]").matcher(log);
+        while (counts.find()) {
+            made = Integer.parseInt(counts.group(1));
+            target = Integer.parseInt(counts.group(2));
+        }
+        java.util.regex.Matcher tries =
+                java.util.regex.Pattern.compile("attempt (\\d+)/(\\d+)").matcher(log);
+        while (tries.find()) {
+            attempt = Integer.parseInt(tries.group(1));
+        }
+        long elapsedMs = Math.max(0, System.currentTimeMillis() - runStartedAt);
+        double seconds = elapsedMs / 1000.0;
+        int done = Math.max(0, made - 1);
+        String avg = done > 0
+                ? String.format(java.util.Locale.US, "%.1fs avg", seconds / done)
+                : String.format(java.util.Locale.US, "%.0fs", seconds);
+        String line = (made > 0 ? made + "/" + target : "0/" + target)
+                + " · attempt " + attempt + " · " + avg;
+        setStatus(line);
+        long now = System.currentTimeMillis();
+        if (!line.equals(lastNotifyText) && now - lastNotifyAt > 2000) {
+            lastNotifyAt = now;
+            lastNotifyText = line;
+            RunService.update(getApplicationContext(), line);
+        }
     }
 
     private void scrollLogToBottom() {

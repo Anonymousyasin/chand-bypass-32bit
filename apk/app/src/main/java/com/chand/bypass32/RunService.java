@@ -30,6 +30,28 @@ public class RunService extends Service {
         context.stopService(new Intent(context, RunService.class));
     }
 
+    public static void update(Context context, String text) {
+        try {
+            NotificationManager manager =
+                    (NotificationManager) context.getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            PendingIntent open = PendingIntent.getActivity(
+                    context, 0, new Intent(context, MainActivity.class),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification notification = new Notification.Builder(context, CHANNEL)
+                    .setContentTitle("chand is creating accounts")
+                    .setContentText(text)
+                    .setSmallIcon(android.R.drawable.stat_notify_sync)
+                    .setContentIntent(open)
+                    .setOngoing(true)
+                    .build();
+            manager.notify(NOTIFICATION_ID, notification);
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
