@@ -475,20 +475,20 @@ public final class ChandBrowser {
                 }
                 // StorageController is the only reliable way to empty a context
                 // before a session exists; doing it while open lets pages race
-                // the wipe and re-write their old cookies.
-                runtime.getStorageController()
-                        .clearDataForSessionContext("chand-" + key)
-                        .accept(
-                                value -> {
-                                    ensureSessionOnMain(target);
-                                    done.countDown();
-                                },
-                                error -> {
-                                    AppBridge.log("[!] context clear failed (" + key + "): "
-                                            + error + "\n");
-                                    ensureSessionOnMain(target);
-                                    done.countDown();
-                                });
+                // the wipe and re-write their old cookies. The call is
+                // fire-and-forget, so give Gecko a moment to process the close
+                // and the context wipe before a fresh session opens on the
+                // same context id.
+                runtime.getStorageController().clearDataForSessionContext("chand-" + key);
+                MAIN.postDelayed(() -> {
+                    try {
+                        ensureSessionOnMain(target);
+                    } catch (Throwable error) {
+                        AppBridge.log("[!] lane " + key + " reopen failed: " + error + "\n");
+                    } finally {
+                        done.countDown();
+                    }
+                }, 700);
             } catch (Throwable error) {
                 AppBridge.log("[!] reset failed (" + key + "): " + error + "\n");
                 done.countDown();
