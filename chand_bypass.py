@@ -2099,6 +2099,28 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
 
         fast = (confirm_mode or "landed") == "landed"
         confirm_seen = False
+        for submit_try in range(3):
+            if submit_try:
+                log(f"[*] submit did not advance, retrying ({submit_try}/2)")
+                try:
+                    wd.click_visible(SUBMIT_XPATH, using="xpath", timeout=10)
+                except Exception:
+                    try:
+                        wd.execute(SUBMIT_JS)
+                    except Exception:
+                        pass
+            settle = time.time() + (6 if submit_try else 4)
+            advanced = False
+            while time.time() < settle:
+                if wd.cookie_dict().get("c_user") or on_confirm_page(wd):
+                    advanced = True
+                    break
+                if page_error(read_body(wd)):
+                    advanced = True
+                    break
+                time.sleep(0.5)
+            if advanced:
+                break
         deadline = time.time() + (40 if fast else 75)
         tick = 0
         while time.time() < deadline:

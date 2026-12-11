@@ -33,13 +33,14 @@ import org.mozilla.geckoview.GeckoView;
 public class MainActivity extends Activity {
 
     private static final int REQUEST_WRITE_STORAGE = 4101;
+    private static final int REQUEST_NOTIFICATIONS = 4102;
     private final Handler keepHandler = new Handler(Looper.getMainLooper());
     private final Runnable keepTick = new Runnable() {
         @Override
         public void run() {
             if (AppBridge.isRunning()) {
                 ChandBrowser.keepActive();
-                keepHandler.postDelayed(this, 2000);
+                keepHandler.postDelayed(this, 1000);
             }
         }
     };
@@ -189,6 +190,29 @@ public class MainActivity extends Activity {
         }, "chand-keeper-stats").start();
     }
 
+    private void requestBatteryExemption() {
+        android.os.PowerManager power =
+                (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        if (power == null || power.isIgnoringBatteryOptimizations(getPackageName())) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Keep running in background")
+                .setMessage("Allow chand to run without battery restrictions? This keeps account creation alive with the screen off.")
+                .setPositiveButton("Allow", (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Exception error) {
+                        startActivity(new Intent(
+                                Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    }
+                })
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
     private void checkUids() {
         if (AppBridge.isRunning()) {
             toast("Wait for the account run to finish");
@@ -295,6 +319,19 @@ public class MainActivity extends Activity {
             toast("A run is already active");
             return;
         }
+        if (!AppBridge.externalStorageGranted()) {
+            toast("Grant All files access first");
+            requestStorageAccess();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                    REQUEST_NOTIFICATIONS);
+        }
+        requestBatteryExemption();
         final int count = readCount();
         final String password = passwordField.getText().toString().trim();
         AppBridge.clearStop();
