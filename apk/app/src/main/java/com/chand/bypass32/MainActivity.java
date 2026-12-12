@@ -337,9 +337,11 @@ public class MainActivity extends Activity {
         requestBatteryExemption();
         final int count = readCount(countField, 0);
         if (count == 0) {
-            toast("Set a Facebook account count");
+            toast("Set an account count");
             return;
         }
+        final String platform = ((android.widget.RadioButton) findViewById(R.id.mode_instagram))
+                .isChecked() ? "instagram" : "facebook";
         final String password = passwordField.getText().toString().trim();
         AppBridge.clearStop();
         AppBridge.setRunning(true);
@@ -352,7 +354,7 @@ public class MainActivity extends Activity {
         startButton.setEnabled(false);
         stopButton.setEnabled(true);
         stopButton.setText(getString(R.string.stop));
-        setStatus("Starting Python and opening the registration engine ...");
+        setStatus("Starting Python and opening the " + platform + " signup ...");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         RunService.start(getApplicationContext());
 
@@ -361,7 +363,7 @@ public class MainActivity extends Activity {
                 ensurePython(getApplicationContext());
                 Python.getInstance()
                         .getModule("chand_android")
-                        .callAttr("run", count, password);
+                        .callAttr("run", count, password, platform);
             } catch (Throwable error) {
                 String trace = Log.getStackTraceString(error);
                 AppBridge.log("\n[!] java: " + trace + "\n");

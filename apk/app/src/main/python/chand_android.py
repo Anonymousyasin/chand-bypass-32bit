@@ -109,7 +109,7 @@ def _load_core():
     return importlib.import_module("chand_bypass")
 
 
-def run(count=1, password=""):
+def run(count=1, password="", platform="facebook"):
     _install_tee()
     try:
         count = max(0, min(10000, int(count)))
@@ -145,8 +145,11 @@ def run(count=1, password=""):
                 App.log("[!] All files access not granted; writing to app-private storage\n")
         except Exception:
             pass
-        App.state("Creating %d facebook account(s)" % count)
-        result = core.quick_create(cfg, count, password)
+        App.state("Creating %d %s account(s)" % (count, platform))
+        if platform == "instagram":
+            result = core.quick_create_instagram(cfg, count, password)
+        else:
+            result = core.quick_create(cfg, count, password)
         App.finished(json.dumps(result))
     except Exception:
         text = traceback.format_exc()

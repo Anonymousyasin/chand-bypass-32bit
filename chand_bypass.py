@@ -236,7 +236,7 @@ def load_config():
         if isinstance(data, dict):
             merged = dict(DEFAULT_CONFIG)
             merged.update(data)
-            if merged.get("mail") not in ("mailtm", "imap", "manual"):
+            if merged.get("mail") not in ("mailtm", "imap"):
                 merged["mail"] = "mailtm"
             if merged.get("confirm_mode") not in ("landed", "email"):
                 merged["confirm_mode"] = "landed"
@@ -781,7 +781,8 @@ def _code_from(text, sender="facebook"):
     text = _html_text(text or "")
     if sender and sender not in text.lower():
         return ""
-    match = CODE_RE.search(text) or CODE_RE_8.search(text)
+    near = re.search(r"(?:code|pin|passcode)[^\d]{0,60}(\d{5,6})(?!\d)", text, re.I)
+    match = near or CODE_RE.search(text) or CODE_RE_8.search(text)
     return match.group(1) if match else ""
 
 
@@ -870,11 +871,14 @@ class MailTM:
                 seen.add(mid)
                 full = self.full(mid)
                 blob = json.dumps(full).lower()
-                if not any(name in blob for name in ("facebook", "meta")):
+                if not any(name in blob for name in ("facebook", "meta", "instagram")):
                     continue
-                code = _code_from(blob, sender="")
+                subject = str(full.get("subject") or "")
+                text = str(full.get("text") or "") or _html_text(full.get("html") or "")
+                code = _code_from(subject + "\n" + text, sender="") or _code_from(blob, sender="")
                 if code and code not in _seen_codes:
                     _seen_codes.add(code)
+                    log(f"[*] mail {subject[:70]!r}")
                     return code
             time.sleep(0.5)
         return ""
@@ -974,22 +978,6 @@ class GuerrillaMail:
                     return code
             time.sleep(2)
         return ""
-
-# ------------------------------------------------------------------ manual
-class ManualMail:
-    name = "manual"
-    manual = True
-
-    def __init__(self, email=""):
-        self.email = email
-        self.password = "(manual)"
-
-    def create(self):
-        return bool(self.email)
-
-    def poll(self, timeout):
-        return ""
-
 
 # ------------------------------------------------------------------ imap
 class IMAPMail:
@@ -2303,6 +2291,589 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         if temp_profile:
             shutil.rmtree(temp_profile, ignore_errors=True)
 
+# ------------------------------------------------------------------ instagram
+IG_REG_URL = "https://www.instagram.com/accounts/emailsignup/"
+IG_CHECKPOINT_MARKERS = (
+    "we suspect automated",
+    "automated behavior",
+    "confirm it's you",
+    "confirm it’s you",
+    "challenge_required",
+    "checkpoint",
+    "please wait a few minutes",
+    "try again later",
+    "help us confirm",
+    "unusual activity",
+    "we detected suspicious",
+    "temporarily blocked",
+    "sorry, something went wrong",
+    "please try again",
+)
+
+IG_FILL_JS = r"""
+const payload = arguments[0] || {};
+const set = (el, value) => {
+  if (!el) return false;
+  try { el.focus(); } catch (e) {}
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+  if (desc && desc.set) desc.set.call(el, value); else el.value = value;
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  try { el.dispatchEvent(new FocusEvent('blur', { bubbles: true })); } catch (e) {}
+  return String(el.value) === String(value);
+};
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const textInputs = [...document.querySelectorAll('input[type="text"], input:not([type])')]
+  .filter(vis)
+  .filter((el) => !(el.getAttribute('role') || '').includes('combobox'));
+const byAria = (needle) => [...document.querySelectorAll('input')].filter(vis)
+  .find((el) => (el.getAttribute('aria-label') || '').toLowerCase().includes(needle));
+const fields = {
+  email: byAria('email') || byAria('mobile') || textInputs[0] || null,
+  fullname: byAria('full name') || textInputs[1] || null,
+  username: byAria('username') || [...document.querySelectorAll('input[type="search"]')].filter(vis)[0] || null,
+  password: [...document.querySelectorAll('input[type="password"]')].filter(vis)[0] || null
+};
+const results = {};
+for (const key of Object.keys(fields)) {
+  results[key] = fields[key] ? (payload[key] !== undefined ? set(fields[key], payload[key]) : true) : false;
+}
+const values = {};
+for (const key of Object.keys(fields)) values[key] = fields[key] ? String(fields[key].value || '') : '';
+return { fields: results, values: values };
+"""
+
+IG_SUBMIT_JS = r"""
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const labels = ['sign up', 'next', 'continue', 'create account', 'submit'];
+const button = [...document.querySelectorAll('button[type="submit"], button, [role="button"]')]
+  .filter(vis)
+  .find((e) => {
+    const text = (e.innerText || '').trim().toLowerCase();
+    return e.matches('button[type="submit"]') || labels.includes(text);
+  });
+if (!button) return false;
+button.click();
+return true;
+"""
+
+IG_BIRTHDAY_JS = r"""
+const done = arguments[arguments.length - 1];
+const payload = arguments[0] || {};
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const fire = (el) => {
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    const C = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+    el.dispatchEvent(new C(type, { bubbles: true, cancelable: true, view: window, button: 0 }));
+  }
+};
+const comboFor = (label) => {
+  const want = label.toLowerCase();
+  return [...document.querySelectorAll('[aria-label]')].find(
+    (e) => (e.getAttribute('aria-label') || '').toLowerCase() === want);
+};
+const pick = (label, want) => new Promise((resolve) => {
+  const t0 = Date.now();
+  let openedAt = 0;
+  let opens = 0;
+  const attempt = () => {
+    const combo = comboFor(label);
+    if (!combo) {
+      if (Date.now() - t0 > 2500) return resolve(false);
+      return setTimeout(attempt, 100);
+    }
+    const nvis = [...document.querySelectorAll('[role=option]')].filter(vis).length;
+    const expanded = combo.getAttribute('aria-expanded') === 'true';
+    if (!openedAt || (!expanded && nvis === 0 && Date.now() - openedAt > 700 && opens < 3)) {
+      openedAt = Date.now();
+      opens += 1;
+      fire(combo);
+    }
+    const option = [...document.querySelectorAll('[role=option]')].filter(vis)
+      .find((o) => (o.innerText || '').trim() === String(want));
+    if (option) { fire(option); return resolve(true); }
+    if (Date.now() - t0 > 3500) return resolve(false);
+    setTimeout(attempt, 100);
+  };
+  setTimeout(attempt, 100);
+});
+(async () => {
+  const results = {};
+  results.month = await pick('Select Month', payload.month);
+  results.day = await pick('Select Day', payload.day);
+  results.year = await pick('Select Year', payload.year);
+  done(results);
+})();
+"""
+
+IG_CODE_JS = r"""
+const value = String(arguments[0] || '').replace(/\D/g, '');
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const inputs = [...document.querySelectorAll('input')].filter(vis);
+const matched = inputs.filter((el) => {
+  const hay = ((el.getAttribute('aria-label') || '') + ' '
+    + (el.getAttribute('placeholder') || '') + ' '
+    + (el.getAttribute('name') || '')).toLowerCase();
+  return hay.includes('code')
+    || (el.getAttribute('autocomplete') || '') === 'one-time-code'
+    || (el.getAttribute('inputmode') || '') === 'numeric'
+    || (el.getAttribute('type') || '') === 'tel';
+});
+const typed = inputs.filter((el) =>
+  ['text', 'search', 'tel', 'number'].includes(el.getAttribute('type') || 'text'));
+const cand = matched.length ? matched : typed.slice(-1);
+const set = (el, text) => {
+  el.focus();
+  const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  if (desc && desc.set) desc.set.call(el, text); else el.value = text;
+  el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: text.slice(-1) }));
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+  el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: text.slice(-1) }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+};
+const single = cand.filter((el) => (el.getAttribute('maxlength') || '') === '1');
+if (single.length > 1 && single.length >= value.length) {
+  for (let i = 0; i < value.length; i += 1) {
+    single[i].focus();
+    set(single[i], value[i]);
+  }
+} else if (cand[0]) {
+  cand[0].focus();
+  set(cand[0], value);
+}
+const filled = single.length > 1
+  ? single.map((el) => String(el.value || '')).join('')
+  : (cand[0] ? String(cand[0].value || '') : '');
+const labels = ['continue', 'next', 'confirm', 'submit', 'verify'];
+const button = [...document.querySelectorAll('button, [role="button"]')].filter(vis)
+  .find((e) => labels.includes((e.innerText || '').trim().toLowerCase()));
+return { found: cand.length, filled: filled, button: button ? (button.innerText || '').trim() : '' };
+"""
+
+IG_CODE_SUBMIT_JS = r"""
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const labels = ['continue', 'next', 'confirm', 'submit', 'verify'];
+const button = [...document.querySelectorAll('button, [role="button"]')].filter(vis)
+  .find((e) => labels.includes((e.innerText || '').trim().toLowerCase()));
+if (!button) return false;
+button.click();
+return true;
+"""
+
+IG_RESEND_JS = r"""
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const words = ['resend', 'new code', 'send again', 'try again'];
+const link = [...document.querySelectorAll('button, [role="button"], a, span, div')]
+  .filter(vis)
+  .find((e) => {
+    const text = (e.innerText || '').trim().toLowerCase();
+    return text.length < 40 && words.some((word) => text.includes(word));
+  });
+if (!link) return false;
+link.click();
+return true;
+"""
+
+
+def instagram_username(first, last):
+    base = re.sub(r"[^a-z0-9._]", "", f"{first}.{last}".lower())
+    base = re.sub(r"\.{2,}", ".", base).strip("._")
+    if len(base) < 3:
+        base = "user" + base
+    return (base + str(random.randint(10, 999)))[:30].strip("._")
+
+
+def _ig_body(wd):
+    try:
+        return (wd.body() or "").lower()
+    except Exception:
+        return ""
+
+
+def _ig_checkpoint(wd):
+    body = _ig_body(wd)
+    for marker in IG_CHECKPOINT_MARKERS:
+        if marker in body:
+            return marker
+    return ""
+
+
+def _ig_session(cookies):
+    if cookies.get("ds_user_id") or (cookies.get("sessionid") and cookies.get("sessionid") != "0"):
+        return cookies.get("ds_user_id") or ""
+    return ""
+
+
+def fill_instagram(wd, email, fullname, username, password):
+    filled = wd._req(
+        "POST", wd._s("/execute/sync"),
+        {"script": IG_FILL_JS, "args": [{
+            "email": email,
+            "fullname": fullname,
+            "username": username,
+            "password": password,
+        }]},
+        timeout=25,
+    ).get("value") or {}
+    fields = filled.get("fields") or {}
+    values = filled.get("values") or {}
+    if fields.get("email") and email not in (values.get("email") or ""):
+        raise RuntimeError("instagram email field did not take")
+    if fields.get("username") and username not in (values.get("username") or ""):
+        raise RuntimeError("instagram username field did not take")
+    if fields.get("password") and password not in (values.get("password") or ""):
+        raise RuntimeError("instagram password field did not take")
+    return fields
+
+
+def _ig_submit(wd):
+    try:
+        if wd.execute(IG_SUBMIT_JS):
+            return True
+    except Exception:
+        pass
+    try:
+        wd.click_visible('button[type="submit"]', timeout=8)
+        return True
+    except Exception:
+        return False
+
+
+def _ig_birthday(wd, dob):
+    try:
+        picked = wd.execute_async(IG_BIRTHDAY_JS, [{
+            "month": MONTHS[max(0, min(11, int(dob["month"]) - 1))],
+            "day": str(dob["day"]),
+            "year": str(dob["year"]),
+        }]) or {}
+    except Exception:
+        return False
+    if not picked:
+        return False
+    log(f"[*] instagram birthday {dob['day']}/{MONTHS[max(0, min(11, int(dob['month']) - 1))]}/{dob['year']}")
+    time.sleep(0.4)
+    _ig_submit(wd)
+    return True
+
+
+def _ig_enter_code(wd, code):
+    try:
+        result = wd.execute(IG_CODE_JS, [code]) or {}
+    except Exception as exc:
+        log(f"[!] code fill error: {type(exc).__name__}: {str(exc)[:120]}")
+        return False
+    filled = str(result.get("filled") or "")
+    log(f"[*] code field {result.get('found', 0)} · value {filled!r} · "
+        f"button {result.get('button', '')!r}")
+    if not filled:
+        return False
+    time.sleep(0.6)
+    try:
+        clicked = wd.execute(IG_CODE_SUBMIT_JS)
+    except Exception:
+        clicked = False
+    if not clicked:
+        try:
+            wd.press([ENTER])
+        except Exception:
+            pass
+    time.sleep(1.2)
+    return True
+
+
+def register_instagram(mailbox, password, first, last, dob, otp_timeout=240, engine="auto", lane="fb0"):
+    proc = handle = wd = None
+    uid = ""
+    username = instagram_username(first, last)
+    temp_profile = ""
+    engine = choose_engine({"engine": engine})
+    t0 = time.time()
+
+    def phase(label):
+        log(f"[*] {label} {time.time() - t0:.1f}s")
+
+    try:
+        log(f"[*] engine {engine}")
+        proc, base, handle = start_driver(engine)
+        phase("driver up")
+        wd = WD(base, engine, lane=lane)
+        temp_profile = os.path.join(CHROME_HOME, f"ig_{int(time.time())}_{random.randint(1000, 9999)}")
+        temp_cache = os.path.join(temp_profile, "cache")
+        os.makedirs(temp_cache, exist_ok=True)
+
+        def fresh_browser():
+            nonlocal proc, handle, base, wd
+            try:
+                if wd is not None:
+                    wd.quit()
+            except Exception:
+                pass
+            if proc is None or proc.poll() is not None:
+                if handle is not None:
+                    try:
+                        handle.close()
+                    except Exception:
+                        pass
+                proc, base, handle = start_driver(engine)
+            wd = WD(base, engine, lane=lane)
+            wd.new_session(profile=temp_profile, cache=temp_cache)
+            return wd
+
+        fresh_browser()
+        phase("session ready")
+        form_ready = False
+        for attempt in range(1, 4):
+            if not wd.alive():
+                fresh_browser()
+            log(f"[*] opening {IG_REG_URL} (try {attempt}/3)")
+            try:
+                wd.nav(IG_REG_URL)
+            except Exception as exc:
+                log(f"[!] nav error: {type(exc).__name__}: {str(exc)[:160]}")
+            try:
+                ready = (wd.find('input[type="password"]', timeout=45)
+                         or wd.find('input[type="search"]', timeout=5))
+                if ready:
+                    form_ready = True
+                    phase("form ready")
+                    break
+            except Exception:
+                pass
+            url = wd.url()
+            body = _ig_body(wd)
+            log(f"[!] signup form not rendered url={url[:90]} body={body[:100]!r}")
+            time.sleep(1.5)
+        if not form_ready:
+            raise RuntimeError("instagram signup form never rendered")
+
+        fields = fill_instagram(wd, mailbox.email, f"{first} {last}", username, password)
+        if not fields.get("username") or not fields.get("password"):
+            log("[*] staged signup, sending email first")
+            if not _ig_submit(wd):
+                raise RuntimeError("instagram signup button not found")
+            for _ in range(20):
+                time.sleep(1)
+                try:
+                    if wd.find('input[name="username"]', timeout=1):
+                        break
+                except Exception:
+                    pass
+            fill_instagram(wd, mailbox.email, f"{first} {last}", username, password)
+        phase("form filled")
+        if not _ig_submit(wd):
+            raise RuntimeError("instagram signup button not found")
+        phase("submitted")
+
+        deadline = time.time() + max(90, int(otp_timeout))
+        birthday_done = False
+        code_sent = 0
+        code_at = 0.0
+        while time.time() < deadline:
+            if not wd.alive():
+                raise RuntimeError("browser session died after signup")
+            cookies = wd.cookie_dict()
+            ig_uid = _ig_session(cookies)
+            if ig_uid:
+                phase(f"uid {ig_uid} landed")
+                return ig_uid, "created", cookies, username
+            checkpoint = _ig_checkpoint(wd)
+            if checkpoint:
+                raise RuntimeError(f"instagram checkpoint: {checkpoint}")
+            if not birthday_done and _ig_birthday(wd, dob):
+                birthday_done = True
+                phase("birthday step")
+                continue
+            body = _ig_body(wd)
+            wants_code = ("confirmation code" in body or "security code" in body
+                          or "confirm your email" in body or "we sent a code" in body
+                          or "check your email" in body)
+            if wants_code:
+                if code_sent == 0:
+                    code_sent = 1
+                    phase("waiting for email code")
+                    code = wait_code(mailbox, mailbox.email, timeout=otp_timeout)
+                    if code and _ig_enter_code(wd, code):
+                        code_at = time.time()
+                        phase("code entered")
+                    continue
+                rejected = any(word in body for word in
+                               ("incorrect", "wrong", "expired", "didn't work", "did not work"))
+                if rejected and code_at and time.time() - code_at > 20 and code_sent < 2:
+                    if wd.execute(IG_RESEND_JS):
+                        log("[*] requested a new instagram code")
+                    time.sleep(2)
+                    code_sent = 2
+                    code = wait_code(mailbox, mailbox.email, timeout=otp_timeout)
+                    if code and _ig_enter_code(wd, code):
+                        code_at = time.time()
+                        phase("second code entered")
+                    continue
+            time.sleep(1.5)
+
+        cookies = wd.cookie_dict()
+        ig_uid = _ig_session(cookies)
+        if ig_uid:
+            return ig_uid, "created", cookies, username
+        if _ig_checkpoint(wd):
+            raise RuntimeError(f"instagram checkpoint: {_ig_checkpoint(wd)}")
+        raise RuntimeError(f"instagram signup did not complete (url={wd.url()[:80]})")
+    except Exception as exc:
+        log(f"[!] instagram error: {type(exc).__name__}: {exc}")
+        if wd and not ANDROID_EMBEDDED:
+            try:
+                wd.screenshot(os.path.join(FOLDER_PATH, f"ig_fail_{int(time.time())}.png"))
+            except Exception:
+                pass
+        return uid, "failed", {}, username
+    finally:
+        if wd:
+            wd.quit()
+        if proc:
+            stop_process_group(proc)
+        if handle:
+            try:
+                handle.close()
+            except Exception:
+                pass
+        if temp_profile:
+            shutil.rmtree(temp_profile, ignore_errors=True)
+
+
+def quick_create_instagram(cfg, target, shared_password=""):
+    apply_runtime(cfg)
+    set_log_prefix("[ig] ")
+    target = max(0, int(target))
+    if target <= 0:
+        return {"platform": "instagram", "made": 0, "target": 0, "confirmed": 0,
+                "created": 0, "attempts": 0, "seconds": 0, "per_minute": 0, "errors": []}
+    retries = max(1, int(cfg.get("reuse_attempts", 2)))
+    cap = max(target * retries + 2, target)
+    made = confirmed = created = attempts = misses = 0
+    errors = []
+    started = time.time()
+
+    def new_mailbox():
+        return start_mailbox(
+            cfg.get("mail", "mailtm"),
+            os.environ.get("CHAND_IMAP_USER", ""),
+            os.environ.get("CHAND_IMAP_PASS", ""),
+            os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"),
+        )
+
+    mailbox = new_mailbox()
+    while made < target and attempts < cap:
+        if ANDROID_EMBEDDED and _ANDROID is not None and _ANDROID.stopped():
+            break
+        box = mailbox
+        mailbox = None
+        if box is None:
+            box = new_mailbox()
+        try:
+            box = box.resolve()
+        except Exception as exc:
+            misses += 1
+            errors.append(f"inbox: {type(exc).__name__}: {exc}")
+            log(f"  {paint('inbox error', Palette.CLAY)} {exc}")
+            time.sleep(min(15, 2 * misses))
+            continue
+        if box is None:
+            misses += 1
+            errors.append("inbox provider returned no mailbox")
+            time.sleep(min(15, 2 * misses))
+            continue
+        first, last, sex, dob = pick_identity()
+        password = shared_password or random_password()
+        uid = ""
+        status = "failed"
+        cookies = {}
+        username = ""
+        for try_index in range(retries):
+            if made >= target or attempts >= cap:
+                break
+            attempts += 1
+            log("")
+            log(rule())
+            log(f"  {paint(f'[{made + 1}/{target}]', Palette.MUTED)} attempt {attempts}/{cap}")
+            log(field("inbox", box.email))
+            log(field("name", f"{first} {last}"))
+            if try_index:
+                log(f"  {paint('retry', Palette.SAND)} clean session, same inbox")
+            try:
+                uid, status, cookies, username = register_instagram(
+                    box, password, first, last, dob,
+                    otp_timeout=int(cfg.get("otp_timeout", 240)),
+                    engine=cfg.get("engine", "auto"), lane="fb0",
+                )
+            except KeyboardInterrupt:
+                made = target
+                break
+            except Exception as exc:
+                uid, status, cookies = "", "failed", {}
+                errors.append(f"attempt {attempts}: {type(exc).__name__}: {exc}")
+                log(f"  {paint('error', Palette.CLAY)} "
+                    f"{paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
+            if uid:
+                break
+        status = save_account(box, password, first, last, uid, status, cookies, cfg,
+                              platform="instagram", username=username)
+        if uid:
+            made += 1
+            if status == "confirmed":
+                confirmed += 1
+            if status == "created":
+                created += 1
+            misses = 0
+            log(f"  {paint(f'[{made}/{target}]', Palette.MOSS)} landed "
+                f"{paint(uid, Palette.BONE)} · @{username}")
+        else:
+            misses += 1
+            errors.append(f"attempt {attempts}: instagram signup failed")
+            log(f"  {paint('miss', Palette.CLAY)} no session, backing off")
+            if made < target:
+                wait = min(30, 2 * misses)
+                time.sleep(wait)
+        if made < target and attempts < cap:
+            mailbox = new_mailbox()
+
+    elapsed = max(1, round(time.time() - started))
+    result = {
+        "platform": "instagram",
+        "made": made,
+        "confirmed": confirmed,
+        "created": created,
+        "target": target,
+        "attempts": attempts,
+        "seconds": elapsed,
+        "per_minute": round(made / elapsed * 60, 1) if made else 0,
+        "errors": errors,
+    }
+    log(f"  {paint('run done', Palette.MOSS)} {made}/{target} in {elapsed}s")
+    return result
+
+
+def instagram_create(cfg):
+    print()
+    print(section("instagram maker", "temp inbox · instagram signup · records on"))
+    print(rule())
+    target = ask_int("how many instagram accounts", int(cfg.get("count", 1)), 1, 10000)
+    shared_password = ask("password for all (blank = random each)")
+    print(
+        f"  {paint(str(target), Palette.BONE)} instagram · sequential · "
+        f"{paint(cfg.get('xlsx_path', 'exports/accounts.xlsx'), Palette.MUTED)}"
+    )
+    result = quick_create_instagram(cfg, target, shared_password)
+    print()
+    print(rule())
+    summary = "%s/%s accounts" % (result["made"], result["target"])
+    print(
+        f"  {paint('done', Palette.MOSS)}  {paint(summary, Palette.BONE)}"
+        f"  {paint(str(result['attempts']) + ' attempts', Palette.MUTED)}"
+        f"  {paint(str(result['seconds']) + 's', Palette.MUTED)}"
+    )
+    print(field("instagram", accounts_path()))
+
+
 # ------------------------------------------------------------------ records
 def show_account(record):
     if ANDROID_EMBEDDED and _ANDROID is not None:
@@ -2314,14 +2885,15 @@ def show_account(record):
     log("")
     log(f"  {paint(f'{status:<12}', status_style(status))} "
         f"{paint(str(record.get('email') or record.get('username') or '?'), Palette.BONE)}")
-    for key in ("uid", "username", "url", "fb pass", "2fa key", "2fa code", "cookie", "xlsx"):
+    for key in ("uid", "username", "url", "fb pass", "ig pass", "2fa key", "2fa code", "cookie", "xlsx"):
         value = record.get(key)
         if value:
             log(field(key, str(value)))
     log("")
 
 
-def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None):
+def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
+                 platform="facebook", username=""):
     cfg = cfg or {}
     if isinstance(cookies, dict):
         cookie_list = [
@@ -2342,13 +2914,15 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None)
     record = {
         "status": status,
         "email": mailbox.email,
-        "fb pass": password,
+        "fb pass" if platform == "facebook" else "ig pass": password,
         "name": f"{first} {last}",
         "uid": str(uid or ""),
         "cookie": header,
     }
+    if username:
+        record["username"] = username
     if uid:
-        if cfg.get("twofa_enroll"):
+        if platform == "facebook" and cfg.get("twofa_enroll"):
             secret = generate_secret()
             record["2fa key"] = secret
             record["2fa code"] = totp(secret)
@@ -2361,7 +2935,10 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None)
             except Exception as exc:
                 record["xlsx"] = f"failed: {type(exc).__name__}: {exc}"
                 log(f"[!] xlsx append failed: {type(exc).__name__}: {exc}")
-        record["url"] = f"https://www.facebook.com/profile.php?id={uid}"
+        if platform == "instagram":
+            record["url"] = f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/"
+        else:
+            record["url"] = f"https://www.facebook.com/profile.php?id={uid}"
     show_account(record)
     return status
 
@@ -2472,8 +3049,11 @@ def view_accounts():
         print(f"  {paint('recorded', Palette.MOSS)} {paint(uid or '?', Palette.BONE)}")
         if uid:
             print(field("uid", uid))
-            if uid.isdigit():
+            cookie_text = rec.get("cookies", "")
+            if uid.isdigit() and "c_user=" in cookie_text:
                 print(field("url", f"https://www.facebook.com/profile.php?id={uid}"))
+            elif "sessionid=" in cookie_text:
+                print(field("url", "https://www.instagram.com/"))
         print(field("fb pass", rec.get("pass", "-")))
         print(field("2fa", rec.get("2fa", "-")))
         print(field("cookies", rec.get("cookies", "-")))
@@ -2638,34 +3218,6 @@ def auto_create(cfg):
         f"  {paint(str(result['per_minute']) + '/min', Palette.MUTED)}"
     )
     print(field("facebook", accounts_path()))
-
-
-def manual_account(cfg):
-    print()
-    print(section("manual account", "your own email · paste the code yourself"))
-    print(rule())
-    address = ask("email")
-    if not address:
-        print(f"  {paint('no email given', Palette.CLAY)}")
-        return
-    password = ask("facebook password (blank = generate)") or random_password()
-    first, last, sex, dob = pick_identity()
-    first = ask("first name", first)
-    last = ask("last name", last)
-    mailbox = ManualMail(address)
-    apply_runtime(cfg)
-    print(field("email", address))
-    print(field("password", password))
-    print(field("name", f"{first} {last}"))
-    uid, status, cookies = register_account(
-        mailbox, password, first, last, sex, dob,
-        interactive=True, otp_timeout=int(cfg.get("otp_timeout", 240)),
-        confirm_mode="email",
-        engine=cfg.get("engine", "auto"),
-    )
-    status = save_account(mailbox, password, first, last, uid, status, cookies, cfg)
-    if not uid:
-        print(f"  {paint('record logged as failed', Palette.MUTED)}")
 
 
 def test_inbox(cfg):
@@ -2985,8 +3537,8 @@ def menu():
         print(field("headless", (firefox_headless_flag() or "off") if engine == "firefox" else (headless_flag() or "off")))
         print(field("output", FOLDER_PATH))
         print(rule())
-        print(f"  {paint('1', Palette.CLAY)}  quick create       {paint('temp inbox · enter how many', Palette.MUTED)}")
-        print(f"  {paint('2', Palette.CLAY)}  manual account     {paint('your own email · paste the code', Palette.MUTED)}")
+        print(f"  {paint('1', Palette.CLAY)}  facebook maker     {paint('temp inbox · enter how many', Palette.MUTED)}")
+        print(f"  {paint('2', Palette.CLAY)}  instagram maker    {paint('temp inbox · enter how many', Palette.MUTED)}")
         print(f"  {paint('3', Palette.CLAY)}  accounts           {paint('view records and cookies', Palette.MUTED)}")
         print(f"  {paint('4', Palette.CLAY)}  settings           {paint('mail, otp, browser, xlsx', Palette.MUTED)}")
         print(f"  {paint('5', Palette.CLAY)}  test inbox         {paint('check the mail provider', Palette.MUTED)}")
@@ -2997,7 +3549,7 @@ def menu():
             if choice == "1":
                 auto_create(cfg)
             elif choice == "2":
-                manual_account(cfg)
+                instagram_create(cfg)
             elif choice == "3":
                 view_accounts()
             elif choice == "4":
@@ -3029,8 +3581,8 @@ def cli_main(argv=None):
     parser.add_argument("-n", "--count", type=int, default=1, help="how many accounts")
     parser.add_argument("--password", default="", help="shared password, blank = random each")
     parser.add_argument("--mail", default="mailtm",
-                        choices=["mailtm", "imap", "manual"],
-                        help="inbox provider (mail.tm only for auto create)")
+                        choices=["mailtm", "imap"],
+                        help="inbox provider (mail.tm for auto create)")
     parser.add_argument("--imap-user", default=os.environ.get("CHAND_IMAP_USER", ""))
     parser.add_argument("--imap-pass", default=os.environ.get("CHAND_IMAP_PASS", ""))
     parser.add_argument("--imap-host", default=os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"))
@@ -3040,6 +3592,8 @@ def cli_main(argv=None):
                         help="landed = accept the session as soon as it appears (fast); email = wait for otp")
     parser.add_argument("--engine", choices=["auto", "chrome", "firefox"], default="",
                         help="browser engine (auto = firefox on 32-bit when available)")
+    parser.add_argument("--platform", choices=["facebook", "instagram"], default="facebook",
+                        help="which signup to run")
     parser.add_argument("--xlsx", dest="xlsx", action="store_true", default=None, help="append accounts to xlsx")
     parser.add_argument("--no-xlsx", dest="xlsx", action="store_false", help="skip xlsx append")
     parser.add_argument("--xlsx-path", default="", help="workbook path")
@@ -3060,6 +3614,12 @@ def cli_main(argv=None):
     global HEADLESS
     if args.show:
         HEADLESS = "0"
+    if args.platform == "instagram":
+        apply_runtime(cfg)
+        result = quick_create_instagram(cfg, count, args.password)
+        log("")
+        log(f"[*] instagram done {result['made']}/{result['target']} in {result['seconds']}s")
+        return
 
     os.system("clear" if os.name != "nt" else "cls")
     log("CHAND REGISTRATION TOOL")
@@ -3088,21 +3648,11 @@ def cli_main(argv=None):
     for index in range(1, count + 1):
         log(f"\n[{index}/{count}] account")
         try:
-            if args.mail == "manual":
-                mailbox = None
-            else:
-                mailbox = make_mailbox(args.mail, args.imap_user, args.imap_pass, args.imap_host)
-                if mailbox is None:
-                    log("[!] no inbox provider available")
-                    continue
-            if mailbox is not None:
-                log(f"[+] inbox: {mailbox.email}")
-            else:
-                mailbox = MailTM()
-                mailbox.email = input("email> ").strip()
-                mailbox.password = input("mail password> ").strip()
-                if not mailbox.email:
-                    continue
+            mailbox = make_mailbox(args.mail, args.imap_user, args.imap_pass, args.imap_host)
+            if mailbox is None:
+                log("[!] no inbox provider available")
+                continue
+            log(f"[+] inbox: {mailbox.email}")
             first, last, sex, dob = pick_identity()
             password = args.password or random_password()
             log(f"[*] name {first} {last}  password {password}")

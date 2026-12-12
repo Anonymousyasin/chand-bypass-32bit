@@ -120,6 +120,35 @@
                 android:textSize="14sp" />
         </LinearLayout>
 
+        <RadioGroup
+            android:id="@+id/mode_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/mode_facebook"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:buttonTint="@color/ember"
+                android:checked="true"
+                android:text="@string/mode_facebook"
+                android:textColor="@color/bone"
+                android:textSize="14sp" />
+
+            <RadioButton
+                android:id="@+id/mode_instagram"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:buttonTint="@color/ember"
+                android:text="@string/mode_instagram"
+                android:textColor="@color/bone"
+                android:textSize="14sp" />
+        </RadioGroup>
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

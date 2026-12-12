@@ -1,10 +1,10 @@
-# chand - standalone Facebook account creator
+# chand - standalone Facebook and Instagram account creator
 
 [![Android APK](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml/badge.svg)](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml)
 
-A Facebook account creator for 32-bit Android phones. Python, Firefox and the bridge are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. One GeckoView session runs a tight sequential loop: the next mail.tm inbox is fetched while the current account finishes, cookies are wiped between accounts, and each row is saved the moment it lands. The original Termux workflow is still in the same repository and still works.
+A Facebook and Instagram account creator for 32-bit Android phones. Python, Firefox and the bridge are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. One GeckoView session runs a tight sequential loop: the next mail.tm inbox is fetched while the current account finishes, cookies are wiped between accounts, and each row is saved the moment it lands. Pick Facebook or Instagram on the create screen. The original Termux workflow is still in the same repository and still works.
 
-Both modes use the same `chand_bypass.py` and mail.tm inboxes. There is exactly one output artifact:
+Both makers use the same `chand_bypass.py` and mail.tm inboxes. There is exactly one output artifact:
 
 ```
 /sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx
@@ -29,10 +29,10 @@ What is inside:
 1. Download `chand-standalone-*.apk` and install it (allow install from unknown sources).
 2. Open **chand standalone**.
 3. Tap **Grant storage access** and allow **All files access**. This lets the app write the workbook under `/sdcard/AUTO_CREATE_CHAND/exports/`. If you skip this, the app still runs and writes to its private folder; the exact path is shown in the app.
-4. Set the Facebook account count and an optional shared password (blank = random password per account).
+4. Pick **Facebook** or **Instagram**, set the account count and an optional shared password (blank = random password per account).
 5. Tap **Create accounts**.
 
-The first engine start takes a few seconds. Every attempt gets a fresh mail.tm inbox, the session cookie jar is cleared, the signup form is filled, and the account is written to the workbook the moment it lands. `2FA` is generated for every account and stored in column 3; the current code is shown on the card. A failed attempt retries once in a clean session instead of losing the batch.
+The first engine start takes a few seconds. Every attempt gets a fresh mail.tm inbox, the session cookie jar is cleared, the signup form is filled, and the account is written to the workbook the moment it lands. `2FA` is generated for every Facebook account and stored in column 3; Instagram rows leave that column blank because Instagram does not enroll an authenticator during signup. A failed attempt retries once in a clean session instead of losing the batch.
 
 Releases are signed with a stable project key stored in GitHub Actions secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), and CI refuses to publish an APK whose certificate does not match that key. Builds before `v2.2.2` used a per-run debug key, so installing `v2.2.2` over one of those requires a single uninstall. Every later build updates in place.
 
@@ -41,7 +41,7 @@ Releases are signed with a stable project key stored in GitHub Actions secrets (
 | item | value |
 |---|---|
 | mail provider | mail.tm only |
-| confirmation | Facebook accepts the session as soon as `c_user` appears off `/reg` |
+| confirmation | Facebook accepts `c_user` off `/reg`; Instagram accepts `ds_user_id` and saves `sessionid` cookies |
 | workbook | `exports/accounts.xlsx`, four columns |
 | 2FA | TOTP secret generated per account and saved in column 3 |
 | concurrency | one GeckoView session and one native port, sequential with inbox prefetch |
@@ -123,7 +123,7 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 | `xlsx_path` | `exports/accounts.xlsx` | Facebook workbook path relative to the output folder |
 | `twofa_enroll` | `false` | generate a TOTP secret per account |
 
-Menu: `1` quick create, `2` manual account, `3` accounts, `4` settings, `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
+Menu: `1` facebook maker, `2` instagram maker, `3` accounts, `4` settings, `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
 
 CLI examples:
 
@@ -141,7 +141,7 @@ The APK forces the fast path: `mailtm`, `landed`, workbook on, 2FA on, desktop G
 
 ## Output
 
-- `exports/accounts.xlsx` - Facebook rows: `uid | pass | 2fa | cookies`.
+- `exports/accounts.xlsx` - rows for both makers: `uid | pass | 2fa | cookies`.
 - The cookie column is the full `name=value; ...` header, including HttpOnly cookies (`xs`/`c_user`).
 - No accounts file, cookie files, avatars, 2FA store or screenshots are kept. In the embedded app, confirmation debug dumps and failure screenshots are disabled.
 

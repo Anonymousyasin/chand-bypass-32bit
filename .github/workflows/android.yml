@@ -124,4 +124,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.apk \
             --title "chand standalone ${GITHUB_REF_NAME#v}" \
-            --notes "Standalone APK: embedded Python and Firefox engine, mail.tm inboxes, 2FA capture. Facebook signups run in a single tight sequential session: the next inbox is prefetched while the current account finishes, cookies are cleared between attempts, and a miss retries once in a clean session with the same inbox. Output is one workbook, exports/accounts.xlsx (uid, pass, 2fa, cookies). Instagram support is removed. Built from ${GITHUB_SHA}."
+            --notes "Standalone APK: embedded Python and Firefox engine, mail.tm inboxes, 2FA capture. Facebook and Instagram signups run in a single tight sequential session: the next inbox is prefetched while the current account finishes, cookies are cleared between attempts, and a miss retries once in a clean session with the same inbox. Output is one workbook, exports/accounts.xlsx (uid, pass, 2fa, cookies). Built from ${GITHUB_SHA}."
