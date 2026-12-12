@@ -4,14 +4,15 @@
 
 A Facebook and Instagram account creator for 32-bit Android phones. Python, Firefox and the bridge are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. One GeckoView session runs a tight sequential loop: the next mail.tm inbox is fetched while the current account finishes, cookies are wiped between accounts, and each row is saved the moment it lands. Pick Facebook or Instagram on the create screen. The original Termux workflow is still in the same repository and still works.
 
-Both makers use the same `chand_bypass.py` and mail.tm inboxes. There is exactly one output artifact:
+Both makers use the same `chand_bypass.py` and mail.tm inboxes. Each platform writes its own workbook:
 
 ```
-/sdcard/AUTO_CREATE_CHAND/exports/accounts.xlsx
+/sdcard/AUTO_CREATE_CHAND/exports/facebook_accounts.xlsx
+/sdcard/AUTO_CREATE_CHAND/exports/instagram_accounts.xlsx
 uid | pass | 2fa | cookies
 ```
 
-The workbook has those four columns only; old wider files are trimmed and migrated when the next row is appended. The on-screen card (account, profile URL, password, 2FA key, current 2FA code, cookie) is display-only.
+Both workbooks have those four columns only; old wider files are trimmed and migrated when the next row is appended. If an old `accounts.xlsx` exists, it is imported into `facebook_accounts.xlsx` once. The on-screen card (account, profile URL, password, 2FA key, current 2FA code, cookie) is display-only.
 
 ## Standalone APK (recommended)
 
@@ -42,7 +43,7 @@ Releases are signed with a stable project key stored in GitHub Actions secrets (
 |---|---|
 | mail provider | mail.tm only |
 | confirmation | Facebook accepts `c_user` off `/reg`; Instagram accepts `ds_user_id` and saves `sessionid` cookies |
-| workbook | `exports/accounts.xlsx`, four columns |
+| workbook | `exports/facebook_accounts.xlsx` and `exports/instagram_accounts.xlsx`, four columns each |
 | 2FA | TOTP secret generated per account and saved in column 3 |
 | concurrency | one GeckoView session and one native port, sequential with inbox prefetch |
 | browser | embedded GeckoView, desktop UA rotation |
@@ -119,8 +120,9 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 | `headless` | `auto` | `auto`, `old` or `new` headless mode |
 | `engine` | `auto` | `auto`, `chrome` or `firefox`; auto picks Firefox on 32-bit |
 | `reuse_attempts` | `2` | attempts per account |
-| `xlsx` | `true` | append each account to the workbook |
-| `xlsx_path` | `exports/accounts.xlsx` | Facebook workbook path relative to the output folder |
+| `xlsx` | `true` | append each account to its platform workbook |
+| `xlsx_path_facebook` | `exports/facebook_accounts.xlsx` | Facebook workbook path relative to the output folder |
+| `xlsx_path_instagram` | `exports/instagram_accounts.xlsx` | Instagram workbook path relative to the output folder |
 | `twofa_enroll` | `false` | generate a TOTP secret per account |
 
 Menu: `1` facebook maker, `2` instagram maker, `3` accounts, `4` settings, `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
@@ -133,19 +135,20 @@ python chand_bypass.py -n 1 --engine firefox --xlsx --2fa
 python chand_bypass.py --help
 ```
 
-Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--xlsx/--no-xlsx`, `--xlsx-path`, `--2fa`.
+Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--platform facebook|instagram`, `--xlsx/--no-xlsx`, `--xlsx-path` (workbook for the selected platform), `--2fa`.
 
 ### Standalone
 
-The APK forces the fast path: `mailtm`, `landed`, workbook on, 2FA on, desktop GeckoView, one lane. It reads `chand_config.json` from the output folder only for `otp_timeout` and `reuse_attempts`; it never writes a config file. The only output is `accounts.xlsx`.
+The APK forces the fast path: `mailtm`, `landed`, workbooks on, 2FA on, desktop GeckoView, one lane. It reads `chand_config.json` from the output folder only for `otp_timeout` and `reuse_attempts`; it never writes a config file. The outputs are `facebook_accounts.xlsx` and `instagram_accounts.xlsx`, and the app shows both paths.
 
 ## Output
 
-- `exports/accounts.xlsx` - rows for both makers: `uid | pass | 2fa | cookies`.
-- The cookie column is the full `name=value; ...` header, including HttpOnly cookies (`xs`/`c_user`).
+- `exports/facebook_accounts.xlsx` - Facebook rows: `uid | pass | 2fa | cookies`.
+- `exports/instagram_accounts.xlsx` - Instagram rows: `uid | pass | 2fa | cookies` (2FA stays blank; Instagram does not enroll an authenticator during signup).
+- The cookie column is the full `name=value; ...` header, including HttpOnly cookies (`xs`/`c_user` for Facebook, `sessionid`/`ds_user_id` for Instagram).
 - No accounts file, cookie files, avatars, 2FA store or screenshots are kept. In the embedded app, confirmation debug dumps and failure screenshots are disabled.
 
-If a workbook path is broken (a file where a folder belongs, or a folder where the workbook belongs), the tool renames the stray entry aside and rebuilds the workbook. Duplicate uids are not appended twice. The standalone checker reads `accounts.xlsx`, checks each uid against Facebook and removes dead rows from the file.
+If a workbook path is broken (a file where a folder belongs, or a folder where the workbook belongs), the tool renames the stray entry aside and rebuilds the workbook. Duplicate uids are not appended twice. The standalone checker accepts either workbook: Facebook rows are checked against the uid, Instagram rows are checked with the saved session cookie, and dead or suspended rows are removed from the file.
 
 ## Troubleshooting
 

@@ -214,6 +214,8 @@ DEFAULT_CONFIG = {
     "reuse_attempts": 2,
     "xlsx": True,
     "xlsx_path": "exports/accounts.xlsx",
+    "xlsx_path_facebook": "exports/facebook_accounts.xlsx",
+    "xlsx_path_instagram": "exports/instagram_accounts.xlsx",
     "profile_picture": False,
     "pfp_dir": "profiles/pfp",
     "twofa_enroll": False,
@@ -228,6 +230,35 @@ def asset_path(value):
     return os.path.join(FOLDER_PATH, value)
 
 
+def xlsx_key(platform="facebook"):
+    return "xlsx_path_instagram" if str(platform).lower() == "instagram" else "xlsx_path_facebook"
+
+
+def platform_xlsx_path(cfg=None, platform="facebook"):
+    cfg = cfg or {}
+    key = xlsx_key(platform)
+    return (str(cfg.get(key) or cfg.get("xlsx_path") or DEFAULT_CONFIG[key]))
+
+
+def ensure_workbooks(cfg=None):
+    """Import the old single workbook into the Facebook workbook once."""
+    cfg = cfg or load_config()
+    legacy = asset_path(cfg.get("xlsx_path") or DEFAULT_CONFIG["xlsx_path"])
+    target = asset_path(platform_xlsx_path(cfg, "facebook"))
+    if os.path.abspath(target) == os.path.abspath(legacy):
+        return
+    if os.path.exists(target) or not os.path.exists(legacy):
+        return
+    try:
+        parent = os.path.dirname(target)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        shutil.copyfile(legacy, target)
+        log(f"[*] imported legacy workbook -> {target}")
+    except OSError:
+        pass
+
+
 def load_config():
     data = {}
     try:
@@ -236,6 +267,8 @@ def load_config():
         if isinstance(data, dict):
             merged = dict(DEFAULT_CONFIG)
             merged.update(data)
+            if "xlsx_path" in data and "xlsx_path_facebook" not in data:
+                merged["xlsx_path_facebook"] = data["xlsx_path"]
             if merged.get("mail") not in ("mailtm", "imap"):
                 merged["mail"] = "mailtm"
             if merged.get("confirm_mode") not in ("landed", "email"):
@@ -2860,7 +2893,7 @@ def instagram_create(cfg):
     shared_password = ask("password for all (blank = random each)")
     print(
         f"  {paint(str(target), Palette.BONE)} instagram · sequential · "
-        f"{paint(cfg.get('xlsx_path', 'exports/accounts.xlsx'), Palette.MUTED)}"
+        f"{paint(platform_xlsx_path(cfg, 'instagram'), Palette.MUTED)}"
     )
     result = quick_create_instagram(cfg, target, shared_password)
     print()
@@ -2871,7 +2904,7 @@ def instagram_create(cfg):
         f"  {paint(str(result['attempts']) + ' attempts', Palette.MUTED)}"
         f"  {paint(str(result['seconds']) + 's', Palette.MUTED)}"
     )
-    print(field("instagram", accounts_path()))
+    print(field("instagram", accounts_path("instagram")))
 
 
 # ------------------------------------------------------------------ records
@@ -2913,6 +2946,7 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
         status = "unconfirmed" if uid else "failed"
     record = {
         "status": status,
+        "platform": platform,
         "email": mailbox.email,
         "fb pass" if platform == "facebook" else "ig pass": password,
         "name": f"{first} {last}",
@@ -2927,7 +2961,7 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
             record["2fa key"] = secret
             record["2fa code"] = totp(secret)
         if cfg.get("xlsx", True):
-            target = asset_path(cfg.get("xlsx_path", "exports/accounts.xlsx"))
+            target = asset_path(platform_xlsx_path(cfg, platform))
             try:
                 written = xlsx_append(target, uid, password, header,
                                       record.get("2fa key", ""), XLSX_HEADER)
@@ -2996,12 +3030,12 @@ class PendingMailbox:
         return getattr(mailbox, name)
 
 
-def accounts_path():
-    return asset_path(load_config().get("xlsx_path", "exports/accounts.xlsx"))
+def accounts_path(platform="facebook"):
+    return asset_path(platform_xlsx_path(load_config(), platform))
 
 
-def read_accounts():
-    rows = xlsx_read(accounts_path())
+def read_accounts(platform="facebook"):
+    rows = xlsx_read(accounts_path(platform))
     if not rows:
         return []
     header = [str(value).strip().lower() for value in rows[0]]
@@ -3019,7 +3053,7 @@ def read_accounts():
 
 
 def account_stats():
-    rows = read_accounts()
+    rows = read_accounts("facebook") + read_accounts("instagram")
     return len(rows), 0, len(rows), 0, 0
 
 
@@ -3034,31 +3068,38 @@ def status_style(status):
 
 def view_accounts():
     print()
-    print(section("accounts", "workbook rows"))
+    print(section("accounts", "facebook and instagram workbooks"))
     print(rule())
-    rows = read_accounts()
-    if not rows:
+    total = 0
+    for platform in ("facebook", "instagram"):
+        rows = read_accounts(platform)
+        total += len(rows)
+        print(field(platform, f"{len(rows)} rows · {accounts_path(platform)}"))
+    if not total:
         print(f"  {paint('no records yet', Palette.MUTED)}")
         return
-    print(field("total", str(len(rows))))
-    print(field("workbook", accounts_path()))
-    print(rule())
-    for rec in rows[-15:]:
-        uid = rec.get("uid", "")
+    for platform in ("facebook", "instagram"):
+        rows = read_accounts(platform)
+        if not rows:
+            continue
         print()
-        print(f"  {paint('recorded', Palette.MOSS)} {paint(uid or '?', Palette.BONE)}")
-        if uid:
-            print(field("uid", uid))
-            cookie_text = rec.get("cookies", "")
-            if uid.isdigit() and "c_user=" in cookie_text:
-                print(field("url", f"https://www.facebook.com/profile.php?id={uid}"))
-            elif "sessionid=" in cookie_text:
-                print(field("url", "https://www.instagram.com/"))
-        print(field("fb pass", rec.get("pass", "-")))
-        print(field("2fa", rec.get("2fa", "-")))
-        print(field("cookies", rec.get("cookies", "-")))
-    if len(rows) > 15:
-        print(f"\n  {paint(f'... showing last 15 of {len(rows)}', Palette.DIM, Palette.MUTED)}")
+        print(f"  {paint(platform, Palette.CLAY)} {paint('records', Palette.MUTED)}")
+        for rec in rows[-8:]:
+            uid = rec.get("uid", "")
+            print()
+            print(f"  {paint('recorded', Palette.MOSS)} {paint(uid or '?', Palette.BONE)}")
+            if uid:
+                print(field("uid", uid))
+                cookie_text = rec.get("cookies", "")
+                if "sessionid=" in cookie_text:
+                    print(field("url", "https://www.instagram.com/"))
+                elif "c_user=" in cookie_text:
+                    print(field("url", f"https://www.facebook.com/profile.php?id={uid}"))
+            print(field("pass", rec.get("pass", "-")))
+            print(field("2fa", rec.get("2fa", "-")))
+            print(field("cookies", rec.get("cookies", "-")))
+        if len(rows) > 8:
+            print(f"\n  {paint(f'... showing last 8 of {len(rows)}', Palette.DIM, Palette.MUTED)}")
 
 
 def quick_create(cfg, target, shared_password=""):
@@ -3203,7 +3244,7 @@ def auto_create(cfg):
     shared_password = ask("password for all (blank = random each)")
     print(
         f"  {paint(str(target), Palette.BONE)} facebook · sequential · "
-        f"{paint(cfg.get('xlsx_path', 'exports/accounts.xlsx'), Palette.MUTED)}"
+        f"{paint(platform_xlsx_path(cfg, 'facebook'), Palette.MUTED)}"
     )
     result = quick_create(cfg, target, shared_password)
     print()
@@ -3217,7 +3258,7 @@ def auto_create(cfg):
         f"  {paint(str(result['seconds']) + 's', Palette.MUTED)}"
         f"  {paint(str(result['per_minute']) + '/min', Palette.MUTED)}"
     )
-    print(field("facebook", accounts_path()))
+    print(field("facebook", accounts_path("facebook")))
 
 
 def test_inbox(cfg):
@@ -3261,20 +3302,23 @@ def rebuild_xlsx(cfg):
     print()
     print(section("xlsx contents", "everything the tool stores"))
     print(rule())
-    target = asset_path(cfg.get("xlsx_path", "exports/accounts.xlsx"))
-    rows = xlsx_read(target)
-    print(field("workbook", target))
-    print(field("rows", str(max(0, len(rows) - 1))))
-    for row in rows[-8:]:
-        print(field("row", " | ".join(str(value) for value in row)[:150]))
+    for platform in ("facebook", "instagram"):
+        target = asset_path(platform_xlsx_path(cfg, platform))
+        rows = xlsx_read(target)
+        print(field(platform, f"{max(0, len(rows) - 1)} rows · {target}"))
+        for row in rows[-5:]:
+            print(field("row", " | ".join(str(value) for value in row)[:150]))
+        if platform == "facebook":
+            print()
 
 
 def merge_xlsx(cfg):
     print()
     print(section("merge xlsx", "many workbooks into one"))
     print(rule())
-    default_source = asset_path(cfg.get("xlsx_path", "exports/accounts.xlsx"))
-    raw = ask("xlsx files (comma separated)", default_source)
+    defaults = ", ".join(asset_path(platform_xlsx_path(cfg, platform))
+                         for platform in ("facebook", "instagram"))
+    raw = ask("xlsx files (comma separated)", defaults)
     sources = [part.strip() for part in raw.split(",") if part.strip()]
     sources = [path if os.path.isabs(path) else asset_path(path) for path in sources]
     if not sources:
@@ -3377,8 +3421,10 @@ def tools(cfg):
         print()
         print(section("tools", "xlsx · 2fa · sms"))
         print(rule())
-        print(field("xlsx", f"{'on' if cfg.get('xlsx', True) else 'off'} · {asset_path(cfg.get('xlsx_path', 'exports/accounts.xlsx'))}"))
-        print(field("xlsx rows", str(xlsx_count(asset_path(cfg.get("xlsx_path", "exports/accounts.xlsx"))))))
+        print(field("xlsx", f"{'on' if cfg.get('xlsx', True) else 'off'}"))
+        for platform in ("facebook", "instagram"):
+            target = asset_path(platform_xlsx_path(cfg, platform))
+            print(field(f"{platform} rows", f"{xlsx_count(target)} · {target}"))
         print(rule())
         print(f"  {paint('1', Palette.CLAY)}  view xlsx contents")
         print(f"  {paint('2', Palette.CLAY)}  merge xlsx files")
@@ -3432,7 +3478,9 @@ def settings(cfg):
         print(field("browser", "visible" if cfg.get("show") else "headless"))
         print(field("engine", str(cfg.get("engine") or "auto") + f" (using {choose_engine(cfg)})"))
         print(field("attempts per account", str(cfg.get("reuse_attempts", 2))))
-        print(field("xlsx export", f"{'on' if cfg.get('xlsx', True) else 'off'} · {asset_path(cfg.get('xlsx_path', 'exports/accounts.xlsx'))}"))
+        print(field("xlsx export", "on" if cfg.get("xlsx", True) else "off"))
+        print(field("facebook xlsx", asset_path(platform_xlsx_path(cfg, "facebook"))))
+        print(field("instagram xlsx", asset_path(platform_xlsx_path(cfg, "instagram"))))
         print(field("2fa secret gen", "on" if cfg.get("twofa_enroll") else "off"))
         print(field("output", FOLDER_PATH))
         print(field("chrome", CHROME_BIN))
@@ -3447,8 +3495,9 @@ def settings(cfg):
         print(f"  {paint('4', Palette.CLAY)}  toggle visible browser")
         print(f"  {paint('5', Palette.CLAY)}  change attempts per account")
         print(f"  {paint('6', Palette.CLAY)}  toggle xlsx export")
-        print(f"  {paint('7', Palette.CLAY)}  change xlsx path")
-        print(f"  {paint('8', Palette.CLAY)}  toggle 2fa enrollment")
+        print(f"  {paint('7', Palette.CLAY)}  change facebook xlsx path")
+        print(f"  {paint('8', Palette.CLAY)}  change instagram xlsx path")
+        print(f"  {paint('9', Palette.CLAY)}  toggle 2fa enrollment")
         print(f"  {paint('c', Palette.CLAY)}  toggle confirm mode (landed / email otp)")
         print(f"  {paint('e', Palette.CLAY)}  cycle engine (auto / chrome / firefox)")
         print(f"  {paint('p', Palette.CLAY)}  clear chrome profile")
@@ -3479,8 +3528,14 @@ def settings(cfg):
             cfg["xlsx"] = not bool(cfg.get("xlsx", True))
             print(f"  xlsx -> {paint('on' if cfg['xlsx'] else 'off', Palette.BONE)}")
         elif pick == "7":
-            cfg["xlsx_path"] = ask("xlsx path", cfg.get("xlsx_path", "exports/accounts.xlsx"))
+            cfg["xlsx_path_facebook"] = ask(
+                "facebook xlsx path",
+                platform_xlsx_path(cfg, "facebook"))
         elif pick == "8":
+            cfg["xlsx_path_instagram"] = ask(
+                "instagram xlsx path",
+                platform_xlsx_path(cfg, "instagram"))
+        elif pick == "9":
             cfg["twofa_enroll"] = not bool(cfg.get("twofa_enroll"))
             print(f"  2fa enroll -> {paint('on' if cfg['twofa_enroll'] else 'off', Palette.BONE)}")
         elif pick in ("c", "C"):
@@ -3512,6 +3567,7 @@ def driver_status(cfg=None):
 
 def menu():
     cfg = load_config()
+    ensure_workbooks(cfg)
     while True:
         os.system("clear" if os.name != "nt" else "cls")
         total, confirmed, created, unconfirmed, failed = account_stats()
@@ -3521,7 +3577,8 @@ def menu():
         print(f"  {paint('chand bypass', Palette.CLAY)}  {paint('·', Palette.RULE)}  {paint('termux ready', Palette.MUTED)}")
         print(rule())
         print(field("accounts", f"{total} total · {confirmed} verified · {created} landed · {unconfirmed} pending · {failed} failed"))
-        print(field("workbook", f"{xlsx_count(asset_path(cfg.get('xlsx_path', 'exports/accounts.xlsx')))} rows · {'on' if cfg.get('xlsx', True) else 'off'}"))
+        print(field("facebook xlsx", f"{xlsx_count(asset_path(platform_xlsx_path(cfg, 'facebook')))} rows · {asset_path(platform_xlsx_path(cfg, 'facebook'))}"))
+        print(field("instagram xlsx", f"{xlsx_count(asset_path(platform_xlsx_path(cfg, 'instagram')))} rows · {asset_path(platform_xlsx_path(cfg, 'instagram'))}"))
         print(field("mail", str(cfg.get("mail", "mailtm"))))
         print(field("confirm", "landed (fast)" if cfg.get("confirm_mode", "landed") == "landed" else "email otp"))
         print(field("browser", "visible" if cfg.get("show") else f"headless {cfg.get('headless') or 'auto'}"))
@@ -3596,14 +3653,15 @@ def cli_main(argv=None):
                         help="which signup to run")
     parser.add_argument("--xlsx", dest="xlsx", action="store_true", default=None, help="append accounts to xlsx")
     parser.add_argument("--no-xlsx", dest="xlsx", action="store_false", help="skip xlsx append")
-    parser.add_argument("--xlsx-path", default="", help="workbook path")
+    parser.add_argument("--xlsx-path", default="", help="workbook path for the selected platform")
     parser.add_argument("--2fa", dest="twofa", action="store_true", help="generate a 2fa secret per account")
     args = parser.parse_args(argv)
     cfg = load_config()
+    ensure_workbooks(cfg)
     if args.xlsx is not None:
         cfg["xlsx"] = args.xlsx
     if args.xlsx_path:
-        cfg["xlsx_path"] = args.xlsx_path
+        cfg[xlsx_key(args.platform)] = args.xlsx_path
     if args.twofa:
         cfg["twofa_enroll"] = True
     if args.confirm_mode:

@@ -122,11 +122,11 @@ public class MainActivity extends Activity {
         tabCreate.setOnClickListener(v -> showTab(true));
         tabAccounts.setOnClickListener(v -> showTab(false));
         findViewById(R.id.btn_open_workbook).setOnClickListener(v ->
-                copyToClipboard("accounts.xlsx", AppBridge.workbookPath()));
+                copyToClipboard("workbook paths", workbookPaths()));
         findViewById(R.id.btn_folder).setOnClickListener(v ->
                 copyToClipboard("chand folder", AppBridge.storageRoot()));
         findViewById(R.id.btn_workbook).setOnClickListener(v ->
-                copyToClipboard("accounts.xlsx", AppBridge.workbookPath()));
+                copyToClipboard("workbook paths", workbookPaths()));
         findViewById(R.id.btn_github).setOnClickListener(v ->
                 openUrl("https://github.com/Anonymousyasin/chand-bypass-32bit"));
 
@@ -176,7 +176,7 @@ public class MainActivity extends Activity {
 
     private void refreshKeeperStats() {
         final String path = checkField.getText().toString().trim().isEmpty()
-                ? AppBridge.workbookPath() : checkField.getText().toString().trim();
+                ? AppBridge.facebookWorkbookPath() : checkField.getText().toString().trim();
         keeperStats.setText("reading ...");
         new Thread(() -> {
             String text;
@@ -223,7 +223,7 @@ public class MainActivity extends Activity {
         }
         String path = checkField.getText().toString().trim();
         if (path.isEmpty()) {
-            path = AppBridge.workbookPath();
+            path = AppBridge.facebookWorkbookPath();
         }
         final String target = path;
         checkButton.setEnabled(false);
@@ -251,16 +251,17 @@ public class MainActivity extends Activity {
 
     private void updateStorageUi() {
         if (checkField != null && checkField.getText().toString().trim().isEmpty()) {
-            checkField.setText(AppBridge.workbookPath());
+            checkField.setText(AppBridge.facebookWorkbookPath());
         }
         boolean external = AppBridge.externalStorageGranted();
         if (external) {
             storageLine.setText(getString(R.string.storage_external)
-                    + "\n" + AppBridge.workbookPath());
-            storageButton.setVisibility(View.GONE);
+                    + "\n" + AppBridge.facebookWorkbookPath()
+                    + "\n" + AppBridge.instagramWorkbookPath());
         } else {
             storageLine.setText(getString(R.string.storage_private)
-                    + "\n\n" + AppBridge.workbookPath());
+                    + "\n\n" + AppBridge.facebookWorkbookPath()
+                    + "\n" + AppBridge.instagramWorkbookPath());
             storageButton.setVisibility(View.VISIBLE);
         }
     }
@@ -448,14 +449,22 @@ public class MainActivity extends Activity {
         if (uid.isEmpty()) {
             return;
         }
-        String url = record.optString("url", "https://www.facebook.com/profile.php?id=" + uid);
+        String platform = record.optString("platform", "");
+        boolean instagram = "instagram".equals(platform)
+                || record.optString("cookie", "").contains("sessionid=");
+        String fallbackUrl = instagram
+                ? "https://www.instagram.com/"
+                : "https://www.facebook.com/profile.php?id=" + uid;
+        String url = record.optString("url", fallbackUrl);
         uidLine.setText(uid);
         urlLine.setText(url);
-        passLine.setText(record.optString("fb pass", ""));
+        passLine.setText(record.optString("fb pass", record.optString("ig pass", "")));
         twofaLine.setText(record.optString("2fa key", "not enrolled"));
         codeLine.setText(record.optString("2fa code", ""));
         cookieLine.setText(record.optString("cookie", ""));
-        xlsxLine.setText(record.optString("xlsx", AppBridge.workbookPath()));
+        String fallbackWorkbook = instagram
+                ? AppBridge.instagramWorkbookPath() : AppBridge.facebookWorkbookPath();
+        xlsxLine.setText(record.optString("xlsx", fallbackWorkbook));
         detailCard.setVisibility(View.VISIBLE);
     }
 
@@ -501,6 +510,11 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("Keep running", null)
                 .show();
+    }
+
+    private String workbookPaths() {
+        return "facebook: " + AppBridge.facebookWorkbookPath()
+                + "\ninstagram: " + AppBridge.instagramWorkbookPath();
     }
 
     private void copyToClipboard(String label, String text) {

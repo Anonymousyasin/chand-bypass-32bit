@@ -195,12 +195,24 @@ public final class AppBridge {
         }
     }
 
-    public static String workbookPath() {
+    public static String facebookWorkbookPath() {
         String root = storageRoot();
         if (root.isEmpty()) {
-            return "exports/accounts.xlsx";
+            return "exports/facebook_accounts.xlsx";
         }
-        return root + "/exports/accounts.xlsx";
+        return root + "/exports/facebook_accounts.xlsx";
+    }
+
+    public static String instagramWorkbookPath() {
+        String root = storageRoot();
+        if (root.isEmpty()) {
+            return "exports/instagram_accounts.xlsx";
+        }
+        return root + "/exports/instagram_accounts.xlsx";
+    }
+
+    public static String workbookPath() {
+        return facebookWorkbookPath();
     }
 
     /** Convenience for the activity: is this record worth showing as a card? */
