@@ -1773,13 +1773,25 @@ return { fields: results, email: email ? email.value : '' };
 """
 
 COMBO_READ_JS = r"""
-const labels = ["Select day", "Select month", "Select year", "Gender"];
-return labels.map((label) => {
-  const el = document.querySelector('[aria-label="' + label + '"]');
+const labels = ["Select Day", "Select Month", "Select Year", "Gender"];
+const out = labels.map((label) => {
+  const want = label.toLowerCase();
+  const el = [...document.querySelectorAll('[aria-label]')].find(
+    (e) => (e.getAttribute('aria-label') || '').toLowerCase() === want);
   if (!el) return '?';
   const lines = (el.innerText || '').split('\n').map((s) => s.trim()).filter(Boolean);
   return lines.length ? lines[lines.length - 1] : '?';
-}).join('/');
+});
+if (out.slice(0, 3).every((value) => value === '?')) {
+  const date = document.querySelector('input[type="date"][autocomplete="bday"], input[type="date"]');
+  if (date && date.value) {
+    const parts = date.value.split('-');
+    out[0] = String(parseInt(parts[2], 10));
+    out[1] = new Date(date.value + 'T00:00:00').toLocaleString('en', { month: 'long' });
+    out[2] = parts[0];
+  }
+}
+return out.join('/');
 """
 
 
@@ -1803,12 +1815,18 @@ const fire = (el) => {
     el.dispatchEvent(new C(type, { bubbles: true, cancelable: true, view: window, button: 0 }));
   }
 };
+const comboFor = (label) => {
+  const want = String(label || '').toLowerCase();
+  const all = [...document.querySelectorAll('[aria-label]')];
+  return all.find((e) => e.getAttribute('aria-label') === label)
+    || all.find((e) => (e.getAttribute('aria-label') || '').toLowerCase() === want);
+};
 const pick = (label, want) => new Promise((resolve) => {
   const t0 = Date.now();
   let openedAt = 0;
   let opens = 0;
   const attempt = () => {
-    const combo = document.querySelector('[aria-label="' + label + '"]');
+    const combo = comboFor(label);
     if (!combo) {
       if (Date.now() - t0 > 3000) return resolve(false);
       return setTimeout(attempt, 100);
@@ -1818,13 +1836,13 @@ const pick = (label, want) => new Promise((resolve) => {
     if (!openedAt || (!expanded && nvis === 0 && Date.now() - openedAt > 700 && opens < 3)) {
       openedAt = Date.now();
       opens += 1;
-      fire(document.querySelector('[aria-label="' + label + '"]') || combo);
+      fire(comboFor(label) || combo);
     }
     const all = [...document.querySelectorAll('[role=option]')];
     let el = all.filter(vis).find((o) => (o.innerText || '').trim() === String(want));
     if (el) { fire(el); return resolve(true); }
     if (Date.now() - t0 > 3500) {
-      const leftover = document.querySelector('[aria-label="' + label + '"]');
+      const leftover = comboFor(label);
       if (leftover) fire(leftover);
       return resolve(false);
     }
@@ -1834,9 +1852,9 @@ const pick = (label, want) => new Promise((resolve) => {
 });
 (async () => {
   const results = {};
-  results.day = await pick('Select day', payload.day);
-  results.month = await pick('Select month', payload.month);
-  results.year = await pick('Select year', payload.year);
+  results.day = await pick('Select Day', payload.day);
+  results.month = await pick('Select Month', payload.month);
+  results.year = await pick('Select Year', payload.year);
   results.gender = await pick('Gender', payload.gender);
   done(results);
 })();
@@ -1852,8 +1870,36 @@ return true;
 """
 
 
+SET_DATE_JS = r"""
+const el = document.querySelector('input[type="date"][autocomplete="bday"]')
+  || document.querySelector('input[type="date"]');
+if (!el) return false;
+const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+if (desc && desc.set) desc.set.call(el, arguments[0]); else el.value = arguments[0];
+el.dispatchEvent(new Event('input', { bubbles: true }));
+el.dispatchEvent(new Event('change', { bubbles: true }));
+return el.value === arguments[0];
+"""
+
+
+COMBO_OPEN_JS = r"""
+const want = String(arguments[0] || '').toLowerCase();
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const el = [...document.querySelectorAll('[aria-label]')].filter(vis).find(
+  (e) => (e.getAttribute('aria-label') || '').toLowerCase() === want);
+if (!el) return false;
+for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+  const C = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+  el.dispatchEvent(new C(type, { bubbles: true, cancelable: true, view: window, button: 0 }));
+}
+return true;
+"""
+
+
 def select_combo(wd, label, value):
-    wd.click(f'[aria-label="{label}"]', timeout=12)
+    if not wd.execute(COMBO_OPEN_JS, [label]):
+        log(f"[!] combo {label!r} not found")
+        return ""
     time.sleep(0.3)
     if not wd.execute(PICK_OPTION_JS, [str(value)]):
         log(f"[!] option {value!r} not found for {label}")
@@ -1887,12 +1933,18 @@ def fill_form(wd, first, last, address, password, sex, dob):
         "year": str(dob["year"]),
         "gender": "Female" if sex == "1" else "Male",
     }]) or {}
+    date_ok = False
+    if any(not picked.get(key, True) for key in ("day", "month", "year")):
+        iso = "%04d-%02d-%02d" % (int(dob["year"]), int(dob["month"]), int(dob["day"]))
+        date_ok = bool(wd.execute(SET_DATE_JS, [iso]))
+        if date_ok:
+            log(f"[*] birthday date input set to {iso}")
     for key, ok in picked.items():
-        if not ok:
+        if not ok and not (date_ok and key in ("day", "month", "year")):
             log(f"[!] combo {key} did not pick, retrying one by one")
-            select_combo(wd, "Select day" if key == "day" else
-                         "Select month" if key == "month" else
-                         "Select year" if key == "year" else "Gender",
+            select_combo(wd, "Select Day" if key == "day" else
+                         "Select Month" if key == "month" else
+                         "Select Year" if key == "year" else "Gender",
                          str(dob["day"]) if key == "day" else
                          MONTHS[max(0, min(11, dob["month"] - 1))] if key == "month" else
                          str(dob["year"]) if key == "year" else
