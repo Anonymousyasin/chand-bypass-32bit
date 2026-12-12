@@ -175,21 +175,6 @@ public final class ChandBrowser {
         });
     }
 
-    /** Open every worker lane up front so navigation never races session creation. */
-    public static void prepare(int workers) {
-        final int count = Math.max(1, Math.min(10, workers));
-        MAIN.post(() -> {
-            try {
-                for (int index = 0; index < count; index += 1) {
-                    ensureLaneOnMain("fb" + index);
-                }
-                installExtension();
-            } catch (Throwable error) {
-                AppBridge.log("[!] lane prepare failed: " + error + "\n");
-            }
-        });
-    }
-
     private static Lane laneForSession(GeckoSession target) {
         for (Lane lane : LANES.values()) {
             if (lane.session == target) {

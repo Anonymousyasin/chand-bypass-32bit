@@ -89,13 +89,6 @@ def alive(lane="fb0"):
     return bool(Bridge.alive(str(lane or "fb0")))
 
 
-def prepare(workers):
-    try:
-        Bridge.prepare(int(workers))
-    except Exception:
-        pass
-
-
 def stopped():
     try:
         return bool(App.stopRequested())
@@ -116,11 +109,10 @@ def _load_core():
     return importlib.import_module("chand_bypass")
 
 
-def run(count=1, password="", workers=5):
+def run(count=1, password=""):
     _install_tee()
     try:
         count = max(0, min(10000, int(count)))
-        workers = max(1, min(10, int(workers or 1)))
         if count == 0:
             count = 1
         password = str(password or "")
@@ -141,7 +133,6 @@ def run(count=1, password="", workers=5):
             "confirm_mode": "landed",
             "xlsx": True,
             "xlsx_path": "exports/accounts.xlsx",
-            "workers": workers,
             "twofa_enroll": True,
             "profile_picture": False,
             "reuse_attempts": 2,
@@ -154,8 +145,8 @@ def run(count=1, password="", workers=5):
                 App.log("[!] All files access not granted; writing to app-private storage\n")
         except Exception:
             pass
-        App.state("Creating %d facebook account(s) across %d workers" % (count, workers))
-        result = core.quick_create_parallel(cfg, count, password, workers)
+        App.state("Creating %d facebook account(s)" % count)
+        result = core.quick_create(cfg, count, password)
         App.finished(json.dumps(result))
     except Exception:
         text = traceback.format_exc()

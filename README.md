@@ -2,7 +2,7 @@
 
 [![Android APK](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml/badge.svg)](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml)
 
-A Facebook account creator for 32-bit Android phones. Python, Firefox and the bridge are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. Five parallel workers create accounts at the same time, each in its own isolated GeckoView session and cookie jar, so a batch finishes roughly five times faster than one sequential lane. The original Termux workflow is still in the same repository and still works.
+A Facebook account creator for 32-bit Android phones. Python, Firefox and the bridge are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. One GeckoView session runs a tight sequential loop: the next mail.tm inbox is fetched while the current account finishes, cookies are wiped between accounts, and each row is saved the moment it lands. The original Termux workflow is still in the same repository and still works.
 
 Both modes use the same `chand_bypass.py` and mail.tm inboxes. There is exactly one output artifact:
 
@@ -21,7 +21,7 @@ What is inside:
 
 - **Chaquopy 17.2** - CPython 3.11 for `arm64-v8a` and `armeabi-v7a`, with the standard library and CA certificates.
 - **GeckoView 153** - Mozilla's Firefox engine embedded in the app. No geckodriver process, no localhost WebDriver server, no Termux.
-- A bundled WebExtension (`nativeMessaging`) bridges Java and page JavaScript. Each worker page opens its own native port bound to its GeckoSession, so parallel signups never collide. Images, fonts and media are blocked to speed up the form.
+- A bundled WebExtension (`nativeMessaging`) bridges Java and page JavaScript. The page opens a native port bound to its GeckoSession so cookies can be read and cleared for the exact jar the form is using. Images, fonts and media are blocked to speed up the form.
 - Desktop user-agent and viewport mode with rotating real Firefox user agents, because Meta's React signup form only exists in that layout.
 
 ### Install and run
@@ -29,10 +29,10 @@ What is inside:
 1. Download `chand-standalone-*.apk` and install it (allow install from unknown sources).
 2. Open **chand standalone**.
 3. Tap **Grant storage access** and allow **All files access**. This lets the app write the workbook under `/sdcard/AUTO_CREATE_CHAND/exports/`. If you skip this, the app still runs and writes to its private folder; the exact path is shown in the app.
-4. Set the Facebook account count, the number of parallel workers (1-10, default 5) and an optional shared password (blank = random password per account).
+4. Set the Facebook account count and an optional shared password (blank = random password per account).
 5. Tap **Create accounts**.
 
-The first engine start takes a few seconds. Each worker creates its own mail.tm inbox per attempt, clears its isolated cookie context, starts a fresh GeckoSession and saves each account immediately. `2FA` is generated for every account and stored in column 3; the current code is shown on the card. Workers draw from one shared target counter, so the batch stops at the requested number without over-creating.
+The first engine start takes a few seconds. Every attempt gets a fresh mail.tm inbox, the session cookie jar is cleared, the signup form is filled, and the account is written to the workbook the moment it lands. `2FA` is generated for every account and stored in column 3; the current code is shown on the card. A failed attempt retries once in a clean session instead of losing the batch.
 
 Releases are signed with a stable project key stored in GitHub Actions secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), and CI refuses to publish an APK whose certificate does not match that key. Builds before `v2.2.2` used a per-run debug key, so installing `v2.2.2` over one of those requires a single uninstall. Every later build updates in place.
 
@@ -44,7 +44,7 @@ Releases are signed with a stable project key stored in GitHub Actions secrets (
 | confirmation | Facebook accepts the session as soon as `c_user` appears off `/reg` |
 | workbook | `exports/accounts.xlsx`, four columns |
 | 2FA | TOTP secret generated per account and saved in column 3 |
-| concurrency | 1-10 Facebook workers (default 5), one GeckoSession, cookie context and native port each |
+| concurrency | one GeckoView session and one native port, sequential with inbox prefetch |
 | browser | embedded GeckoView, desktop UA rotation |
 | crash recovery | content-process crashes recreate that lane's GeckoSession automatically |
 | output folder | `/sdcard/AUTO_CREATE_CHAND` when All files access is granted, otherwise the app's private `files/AUTO_CREATE_CHAND` |
@@ -121,7 +121,6 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 | `reuse_attempts` | `2` | attempts per account |
 | `xlsx` | `true` | append each account to the workbook |
 | `xlsx_path` | `exports/accounts.xlsx` | Facebook workbook path relative to the output folder |
-| `workers` | `5` | parallel Facebook workers in the standalone app (1-10) |
 | `twofa_enroll` | `false` | generate a TOTP secret per account |
 
 Menu: `1` quick create, `2` manual account, `3` accounts, `4` settings, `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
@@ -138,7 +137,7 @@ Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confi
 
 ### Standalone
 
-The APK forces the fast path: `mailtm`, `landed`, workbook on, 2FA on, desktop GeckoView, 5 workers. It reads `chand_config.json` from the output folder only for `otp_timeout` and `reuse_attempts`; it never writes a config file. The only output is `accounts.xlsx`.
+The APK forces the fast path: `mailtm`, `landed`, workbook on, 2FA on, desktop GeckoView, one lane. It reads `chand_config.json` from the output folder only for `otp_timeout` and `reuse_attempts`; it never writes a config file. The only output is `accounts.xlsx`.
 
 ## Output
 

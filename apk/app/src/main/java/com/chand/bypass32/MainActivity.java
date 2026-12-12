@@ -53,7 +53,6 @@ public class MainActivity extends Activity {
     private TextView logView;
     private ScrollView logScroll;
     private EditText countField;
-    private EditText workerField;
     private EditText passwordField;
     private Button startButton;
     private Button stopButton;
@@ -87,7 +86,6 @@ public class MainActivity extends Activity {
         logView = findViewById(R.id.log_view);
         logScroll = findViewById(R.id.log_scroll);
         countField = findViewById(R.id.count_field);
-        workerField = findViewById(R.id.worker_field);
         passwordField = findViewById(R.id.password_field);
         startButton = findViewById(R.id.btn_run);
         stopButton = findViewById(R.id.btn_stop);
@@ -112,8 +110,6 @@ public class MainActivity extends Activity {
 
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
         countField.setInputType(InputType.TYPE_CLASS_NUMBER);
-        workerField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
-        workerField.setInputType(InputType.TYPE_CLASS_NUMBER);
 
         startButton.setOnClickListener(v -> beginRun());
         stopButton.setOnClickListener(v -> {
@@ -340,7 +336,6 @@ public class MainActivity extends Activity {
         }
         requestBatteryExemption();
         final int count = readCount(countField, 0);
-        final int workers = Math.max(1, Math.min(10, readCount(workerField, 5)));
         if (count == 0) {
             toast("Set a Facebook account count");
             return;
@@ -357,7 +352,7 @@ public class MainActivity extends Activity {
         startButton.setEnabled(false);
         stopButton.setEnabled(true);
         stopButton.setText(getString(R.string.stop));
-        setStatus("Starting Python and opening " + workers + " registration lanes ...");
+        setStatus("Starting Python and opening the registration engine ...");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         RunService.start(getApplicationContext());
 
@@ -366,7 +361,7 @@ public class MainActivity extends Activity {
                 ensurePython(getApplicationContext());
                 Python.getInstance()
                         .getModule("chand_android")
-                        .callAttr("run", count, password, workers);
+                        .callAttr("run", count, password);
             } catch (Throwable error) {
                 String trace = Log.getStackTraceString(error);
                 AppBridge.log("\n[!] java: " + trace + "\n");
@@ -407,10 +402,8 @@ public class MainActivity extends Activity {
         int made = 0;
         int target = 0;
         int attempt = 0;
-        // Only landed lines carry the global made counter; worker start lines show
-        // a slot number that goes down as other workers finish, so ignore them.
         java.util.regex.Matcher landed = java.util.regex.Pattern
-                .compile("\\[fb\\]\\s+\\[(\\d+)/(\\d+)\\]\\s+w\\d+\\s+landed").matcher(log);
+                .compile("\\[fb\\]\\s+\\[(\\d+)/(\\d+)\\]\\s+landed").matcher(log);
         while (landed.find()) {
             made = Math.max(made, Integer.parseInt(landed.group(1)));
             target = Integer.parseInt(landed.group(2));
@@ -483,12 +476,8 @@ public class MainActivity extends Activity {
         int target = result.optInt("target", made);
         int seconds = result.optInt("seconds", 0);
         int attempts = result.optInt("attempts", 0);
-        int workers = result.optInt("workers", 0);
         double perMinute = result.optDouble("per_minute", 0);
         String detail = "fb " + made + "/" + target;
-        if (workers > 0) {
-            detail += " · " + workers + " workers";
-        }
         setStatus("Done: " + detail + " in " + seconds + "s ("
                 + attempts + " attempt" + (attempts == 1 ? "" : "s")
                 + ", " + String.format(java.util.Locale.US, "%.1f/min", perMinute) + ")");

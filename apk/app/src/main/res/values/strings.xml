@@ -12,8 +12,6 @@
     <string name="count_label">FACEBOOK</string>
     <string name="password_label">PASSWORD (BLANK = RANDOM)</string>
     <string name="password_hint">optional shared password</string>
-    <string name="worker_label">PARALLEL WORKERS (1-10)</string>
-    <string name="worker_hint">each worker creates accounts in its own session</string>
     <string name="run">Create accounts</string>
     <string name="stop">Stop</string>
     <string name="detail_title">LATEST ACCOUNT</string>

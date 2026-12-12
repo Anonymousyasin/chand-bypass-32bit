@@ -208,7 +208,6 @@ DEFAULT_CONFIG = {
     "confirm_mode": "landed",
     "otp_timeout": 240,
     "count": 1,
-    "workers": 5,
     "show": False,
     "headless": "auto",
     "engine": "auto",
@@ -2430,17 +2429,22 @@ def view_accounts():
         print(f"\n  {paint(f'... showing last 15 of {len(rows)}', Palette.DIM, Palette.MUTED)}")
 
 
-def _facebook_worker(cfg, lane, worker, state):
-    """One parallel account worker owning exactly one GeckoSession lane."""
-    set_log_prefix("[fb] ")
+def quick_create(cfg, target, shared_password=""):
+    """One GeckoView session, one account at a time: prefetch, land, clear, repeat."""
     apply_runtime(cfg)
-    target = state["target"]
-    cap = state["cap"]
-    lock = state["lock"]
-    misses = 0
-    prefetched = None
+    set_log_prefix("[fb] ")
+    target = max(0, int(target))
+    if target <= 0:
+        return {
+            "made": 0, "target": 0, "confirmed": 0, "created": 0,
+            "attempts": 0, "seconds": 0, "per_minute": 0, "errors": [],
+        }
+    retries = max(1, int(cfg.get("reuse_attempts", 2)))
+    cap = max(target * retries + 2, target)
+    attempts = made = confirmed = created = misses = 0
+    errors = []
 
-    def new_inbox():
+    def new_mailbox():
         return start_mailbox(
             cfg.get("mail", "mailtm"),
             os.environ.get("CHAND_IMAP_USER", ""),
@@ -2448,195 +2452,128 @@ def _facebook_worker(cfg, lane, worker, state):
             os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"),
         )
 
-    while True:
+    def prefetch():
+        try:
+            return new_mailbox()
+        except Exception:
+            return None
+
+    mailbox = prefetch()
+    started = time.time()
+
+    while made < target and attempts < cap:
         if ANDROID_EMBEDDED and _ANDROID is not None and _ANDROID.stopped():
             break
-        with lock:
-            if state["made"] >= target or state["attempts"] >= cap:
-                break
-            if state["made"] + state["inflight"] >= target:
-                claimed = False
-            else:
-                state["inflight"] += 1
-                state["attempts"] += 1
-                claimed = True
-                slot = state["made"] + state["inflight"]
-                attempt = state["attempts"]
-        if not claimed:
-            time.sleep(0.25)
-            continue
-
-        log("")
-        log(rule())
-        log(f"  {paint(f'[{slot}/{target}]', Palette.MUTED)} w{worker} "
-            f"attempt {attempt}/{cap} · {lane}")
+        box = mailbox
         mailbox = None
-        settled = False
+        if box is None:
+            box = prefetch()
+        if box is None:
+            misses += 1
+            errors.append("inbox provider unavailable")
+            log(f"  {paint('inbox down', Palette.CLAY)} retrying")
+            time.sleep(min(30, 2 * misses))
+            continue
         try:
-            mailbox = prefetched or new_inbox()
-            prefetched = None
-            log(field("inbox", "creating in background ..."))
-            first, last, sex, dob = pick_identity()
-            password = state["shared_password"] or random_password()
+            box = box.resolve()
+        except Exception as exc:
+            misses += 1
+            errors.append(f"inbox: {type(exc).__name__}: {exc}")
+            log(f"  {paint('inbox error', Palette.CLAY)} {exc}")
+            time.sleep(min(10, 2 * misses))
+            continue
+        if box is None:
+            misses += 1
+            errors.append("inbox provider returned no mailbox")
+            log(f"  {paint('inbox empty', Palette.CLAY)} retrying")
+            time.sleep(min(10, 2 * misses))
+            continue
+        first, last, sex, dob = pick_identity()
+        password = shared_password or random_password()
+        uid = ""
+        status = "failed"
+        cookies = {}
+        for try_index in range(retries):
+            if made >= target or attempts >= cap:
+                break
+            attempts += 1
+            log("")
+            log(rule())
+            log(f"  {paint(f'[{made + 1}/{target}]', Palette.MUTED)} attempt {attempts}/{cap}")
+            log(field("inbox", box.email))
             log(field("name", f"{first} {last}"))
             log(field("password", password))
-            uid, status, cookies = register_account(
-                mailbox, password, first, last, sex, dob,
-                interactive=sys.stdin.isatty(), otp_timeout=int(cfg.get("otp_timeout", 240)),
-                confirm_mode=cfg.get("confirm_mode", "landed"),
-                engine=cfg.get("engine", "auto"), lane=lane,
-            )
-            status = save_account(mailbox, password, first, last, uid, status, cookies, cfg)
-            account = uid
-            if account:
-                with lock:
-                    state["made"] += 1
-                    state["inflight"] -= 1
-                    made = state["made"]
-                    if status == "confirmed":
-                        state["confirmed"] += 1
-                    if status == "created":
-                        state["created"] += 1
-                settled = True
-                misses = 0
-                log(f"  {paint(f'[{made}/{target}]', Palette.MOSS)} w{worker} landed "
-                    f"{paint(account, Palette.BONE)}")
-                if made < target:
-                    time.sleep(random.uniform(0.3, 0.9))
-            else:
-                with lock:
-                    state["inflight"] -= 1
-                settled = True
-                misses += 1
-                log(f"  {paint('miss', Palette.CLAY)} w{worker} {paint('record logged', Palette.MUTED)}")
-                if state["made"] < target:
-                    wait = min(15, 2 * misses)
-                    log(f"  {paint('backoff', Palette.MUTED)} {wait}s")
-                    time.sleep(wait)
-        except KeyboardInterrupt:
-            if not settled:
-                with lock:
-                    state["inflight"] -= 1
-            log(f"\n  {paint('interrupted', Palette.MUTED)}")
-            break
-        except Exception as exc:
-            if not settled:
-                with lock:
-                    state["inflight"] -= 1
-            misses += 1
-            log(f"  {paint('error', Palette.CLAY)} w{worker} "
-                f"{paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
-            time.sleep(min(10, 2 * misses))
-        if (state["made"] < target and state["attempts"] < cap
-                and state["made"] + state["inflight"] < target):
+            if try_index:
+                log(f"  {paint('retry', Palette.SAND)} clean session, same inbox")
             try:
-                prefetched = new_inbox()
-            except Exception:
-                prefetched = None
-    log(f"  {paint('worker done', Palette.MOSS)} w{worker} lane {lane}")
+                uid, status, cookies = register_account(
+                    box, password, first, last, sex, dob,
+                    interactive=sys.stdin.isatty(),
+                    otp_timeout=int(cfg.get("otp_timeout", 240)),
+                    confirm_mode=cfg.get("confirm_mode", "landed"),
+                    engine=cfg.get("engine", "auto"), lane="fb0",
+                )
+            except KeyboardInterrupt:
+                log(f"\n  {paint('interrupted', Palette.MUTED)}")
+                made = target
+                break
+            except Exception as exc:
+                uid, status, cookies = "", "failed", {}
+                errors.append(f"attempt {attempts}: {type(exc).__name__}: {exc}")
+                log(f"  {paint('error', Palette.CLAY)} "
+                    f"{paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
+            if uid:
+                break
+        status = save_account(box, password, first, last, uid, status, cookies, cfg)
+        if uid:
+            made += 1
+            if status == "confirmed":
+                confirmed += 1
+            if status == "created":
+                created += 1
+            misses = 0
+            log(f"  {paint(f'[{made}/{target}]', Palette.MOSS)} landed "
+                f"{paint(uid, Palette.BONE)}")
+        else:
+            misses += 1
+            errors.append(f"attempt {attempts}: registration failed")
+            log(f"  {paint('miss', Palette.CLAY)} no uid, backing off")
+            if made < target:
+                wait = min(30, 2 * misses)
+                log(f"  {paint('backoff', Palette.MUTED)} {wait}s")
+                time.sleep(wait)
+        if made < target and attempts < cap:
+            mailbox = prefetch()
 
-
-def quick_create_parallel(cfg, target, shared_password="", workers=5):
-    """Run N Facebook workers at the same time, one cookie-isolated lane each."""
-    apply_runtime(cfg)
-    target = max(0, int(target))
-    workers = max(1, min(10, int(workers or 1)))
-    if target <= 0:
-        return {
-            "made": 0, "target": 0, "confirmed": 0, "created": 0,
-            "attempts": 0, "seconds": 0, "per_minute": 0, "lanes": {},
-        }
-    workers = min(workers, target)
-    if ANDROID_EMBEDDED and _ANDROID is not None:
-        try:
-            _ANDROID.prepare(workers)
-        except Exception as exc:
-            log(f"[!] lane prepare failed: {type(exc).__name__}: {exc}")
-    started = time.time()
-    state = {
-        "target": target,
-        "cap": max(target * max(1, int(cfg.get("reuse_attempts", 2))) + 2, target),
-        "made": 0,
-        "confirmed": 0,
-        "created": 0,
-        "attempts": 0,
-        "inflight": 0,
-        "shared_password": shared_password or "",
-        "lock": threading.Lock(),
-    }
-    errors = []
-
-    def work(index):
-        lane = f"fb{index}"
-        try:
-            _facebook_worker(cfg, lane, index + 1, state)
-        except Exception as exc:
-            set_log_prefix("[fb] ")
-            log(f"[!] worker {index + 1} failed: {type(exc).__name__}: {exc}")
-            errors.append(f"w{index + 1}: {type(exc).__name__}: {exc}")
-
-    threads = []
-    for index in range(workers):
-        thread = threading.Thread(target=work, args=(index,),
-                                  name=f"chand-fb-{index + 1}", daemon=False)
-        threads.append(thread)
-        thread.start()
-        time.sleep(0.15)
-    for thread in threads:
-        while thread.is_alive():
-            thread.join(0.5)
     elapsed = max(1, round(time.time() - started))
     result = {
         "platform": "facebook",
-        "workers": workers,
-        "made": state["made"],
-        "confirmed": state["confirmed"],
-        "created": state["created"],
+        "made": made,
+        "confirmed": confirmed,
+        "created": created,
         "target": target,
-        "attempts": state["attempts"],
+        "attempts": attempts,
         "seconds": elapsed,
-        "per_minute": round(state["made"] / elapsed * 60, 1) if state["made"] else 0,
+        "per_minute": round(made / elapsed * 60, 1) if made else 0,
         "errors": errors,
     }
-    log(f"  {paint('run done', Palette.MOSS)} {state['made']}/{target} in {elapsed}s "
-        f"across {workers} worker(s)")
-    return {
-        "made": state["made"],
-        "target": target,
-        "confirmed": state["confirmed"],
-        "created": state["created"],
-        "attempts": state["attempts"],
-        "seconds": elapsed,
-        "per_minute": result["per_minute"],
-        "workers": workers,
-        "lanes": {"facebook": result},
-        "errors": errors,
-    }
-
-
-def quick_create(cfg, target, shared_password="", workers=None):
-    if workers is None:
-        workers = int(cfg.get("workers", 5))
-    return quick_create_parallel(cfg, target, shared_password, workers)
+    log(f"  {paint('run done', Palette.MOSS)} {made}/{target} in {elapsed}s")
+    return result
 
 
 def auto_create(cfg):
     print()
-    print(section("quick create", "temp inbox · parallel facebook · records on"))
+    print(section("quick create", "temp inbox · facebook · records on"))
     print(rule())
     target = ask_int("how many facebook accounts", int(cfg.get("count", 1)), 1, 10000)
-    workers = ask_int("parallel workers (1-10)", int(cfg.get("workers", 5)), 1, 10)
     cfg["count"] = target
-    cfg["workers"] = workers
     save_config(cfg)
     shared_password = ask("password for all (blank = random each)")
     print(
-        f"  {paint(str(target), Palette.BONE)} facebook · "
-        f"{paint(str(workers), Palette.BONE)} workers · "
-        f"{paint(cfg.get('mail', 'auto'), Palette.MUTED)}"
-        f" · {paint('landed' if cfg.get('confirm_mode', 'landed') == 'landed' else 'otp ' + str(cfg.get('otp_timeout', 240)) + 's', Palette.MUTED)}"
+        f"  {paint(str(target), Palette.BONE)} facebook · sequential · "
+        f"{paint(cfg.get('xlsx_path', 'exports/accounts.xlsx'), Palette.MUTED)}"
     )
-    result = quick_create_parallel(cfg, target, shared_password, workers)
+    result = quick_create(cfg, target, shared_password)
     print()
     print(rule())
     made_line = f"{result['made']}/{result['target']} accounts"
@@ -2648,8 +2585,6 @@ def auto_create(cfg):
         f"  {paint(str(result['seconds']) + 's', Palette.MUTED)}"
         f"  {paint(str(result['per_minute']) + '/min', Palette.MUTED)}"
     )
-    for name, lane in (result.get("lanes") or {}).items():
-        print(field(name, f"{lane.get('made', 0)}/{lane.get('target', 0)}"))
     print(field("facebook", accounts_path()))
 
 
