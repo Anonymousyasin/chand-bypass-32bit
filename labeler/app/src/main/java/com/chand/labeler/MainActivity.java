@@ -14,6 +14,8 @@ import android.os.Environment;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -54,6 +56,12 @@ public class MainActivity extends Activity {
     private Button skip;
     private Button undo;
     private int index = 0;
+    private float zoom = 1f;
+    private float panX = 0f;
+    private float panY = 0f;
+    private float downX = 0f;
+    private float downY = 0f;
+    private ScaleGestureDetector pinch;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -149,6 +157,33 @@ public class MainActivity extends Activity {
         preview.setBackgroundColor(Color.WHITE);
         root.addView(preview, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        pinch = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScale(ScaleGestureDetector detector) {
+                zoom = Math.max(1f, Math.min(8f, zoom * detector.getScaleFactor()));
+                applyZoom();
+                return true;
+            }
+        });
+        preview.setOnTouchListener((view, event) -> {
+            pinch.onTouchEvent(event);
+            if (event.getPointerCount() == 1 && zoom > 1f) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = event.getX();
+                        downY = event.getY();
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        panX += event.getX() - downX;
+                        panY += event.getY() - downY;
+                        downX = event.getX();
+                        downY = event.getY();
+                        applyZoom();
+                        break;
+                }
+            }
+            return true;
+        });
 
         input = new EditText(this);
         input.setHint("type the captcha text");
@@ -228,9 +263,28 @@ public class MainActivity extends Activity {
         show();
     }
 
+    private void applyZoom() {
+        float maxX = preview.getWidth() * (zoom - 1f) / 2f;
+        float maxY = preview.getHeight() * (zoom - 1f) / 2f;
+        panX = Math.max(-maxX, Math.min(maxX, panX));
+        panY = Math.max(-maxY, Math.min(maxY, panY));
+        preview.setScaleX(zoom);
+        preview.setScaleY(zoom);
+        preview.setTranslationX(panX);
+        preview.setTranslationY(panY);
+    }
+
+    private void resetZoom() {
+        zoom = 1f;
+        panX = 0f;
+        panY = 0f;
+        applyZoom();
+    }
+
     private void show() {
         if (index >= pending.size()) {
             preview.setImageDrawable(null);
+            resetZoom();
             counter.setText("");
             status.setText(labeled.size() + " labeled · nothing left");
             input.setText("");
@@ -239,6 +293,7 @@ public class MainActivity extends Activity {
         File file = pending.get(index);
         Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
         preview.setImageBitmap(bitmap);
+        resetZoom();
         counter.setText((index + 1) + " / " + pending.size());
         status.setText(file.getName());
         input.setText("");
