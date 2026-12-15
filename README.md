@@ -170,6 +170,7 @@ If a workbook path is broken (a file where a folder belongs, or a folder where t
 
 - `tools/harvest_captcha.py` - loops the checkpoint and saves each fresh captcha image (default `/storage/emulated/0/captcha/`). About 15-20 per minute on one lane: `python tools/harvest_captcha.py -n 5000`
 - `tools/label_captcha.py` - labels the set with the configured solver key (`--manual` to type them yourself) into `captcha_labels.csv`
+- `labeler/` - tiny Android app for labeling by hand on the phone: shows each image from `/storage/emulated/0/captcha/`, you type the text, it appends to `captcha_labels.csv` (save / skip / undo). Built by the `Labeler APK` workflow.
 - `tools/train_captcha.py` - trains a small CNN + BiLSTM + CTC model on the labels and saves `captcha_model.keras`
 
 The model is only as good as the labels, and facebook rotates the captcha style, so retrain from fresh harvests. On 32-bit Android inference needs `capsnap`-style pure python or an api solver; `ddddocr`/ONNX works on 64-bit hosts.
