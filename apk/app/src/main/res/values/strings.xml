@@ -12,6 +12,9 @@
     <string name="count_label">ACCOUNTS</string>
     <string name="password_label">PASSWORD (BLANK = RANDOM)</string>
     <string name="password_hint">optional shared password</string>
+    <string name="instances_label">INSTANCES</string>
+    <string name="instances_default">1</string>
+    <string name="instances_hint">parallel lanes · 1–6. more lanes = more accounts per minute, same IP.</string>
     <string name="run">Create accounts</string>
     <string name="stop">Stop</string>
     <string name="detail_title">LATEST ACCOUNT</string>

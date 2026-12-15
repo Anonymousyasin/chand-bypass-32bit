@@ -212,6 +212,7 @@ DEFAULT_CONFIG = {
     "headless": "auto",
     "engine": "auto",
     "reuse_attempts": 2,
+    "instances": 1,
     "xlsx": True,
     "xlsx_path": "exports/accounts.xlsx",
     "profile_picture": False,
@@ -666,8 +667,16 @@ LAST = ["navaro", "delgado", "moretti", "hayes", "okafor", "silva", "kowalski", 
         "salazar", "tanaka", "vecchio"]
 
 # ------------------------------------------------------------------ util
+_LOG_PREFIX = ""
+
+
+def set_log_prefix(prefix):
+    global _LOG_PREFIX
+    _LOG_PREFIX = str(prefix or "")
+
+
 def log(message):
-    print(message, flush=True)
+    print((_LOG_PREFIX + str(message)) if _LOG_PREFIX else message, flush=True)
 
 
 def random_password(length=14):
@@ -1448,10 +1457,11 @@ class AndroidWD(_WD):
 
     KEY = "element-6066-11e4-a52e-4f735466cecf"
 
-    def __init__(self, base=None, engine="firefox"):
+    def __init__(self, base=None, engine="firefox", lane="fb0"):
         super().__init__("android://embedded", engine)
         self.session_id = "android"
         self.engine = "firefox"
+        self.lane = str(lane or "fb0")
 
     def _s(self, path):
         return path
@@ -1469,10 +1479,11 @@ class AndroidWD(_WD):
             raise RuntimeError("stale element reference") from exc
 
     def _js(self, script, args=None, timeout=25):
-        return _ANDROID.exec_js(script, json.dumps(args or []), int(timeout * 1000))
+        return _ANDROID.exec_js(self.lane, script, json.dumps(args or []), int(timeout * 1000))
 
     def _js_async(self, script, args=None, timeout=40):
-        return _ANDROID.exec_js(script, json.dumps(args or []), int(timeout * 1000), True)
+        return _ANDROID.exec_js(self.lane, script, json.dumps(args or []),
+                                int(timeout * 1000), True)
 
     def _req(self, method, path, body=None, timeout=90):
         body = body or {}
@@ -1481,15 +1492,15 @@ class AndroidWD(_WD):
 
         if path.endswith("/url"):
             if method == "POST":
-                _ANDROID.navigate(str(body.get("url") or ""))
+                _ANDROID.navigate(self.lane, str(body.get("url") or ""))
                 return {"value": None}
-            return {"value": _ANDROID.url()}
+            return {"value": _ANDROID.url(self.lane)}
 
         if path.endswith("/cookie"):
             if method == "DELETE":
-                _ANDROID.clear_cookies()
+                _ANDROID.clear_cookies(self.lane)
                 return {"value": None}
-            return {"value": _ANDROID.cookies()}
+            return {"value": _ANDROID.cookies(self.lane)}
 
         if path.endswith("/execute/sync"):
             script = str(body.get("script") or "")
@@ -1551,13 +1562,13 @@ class AndroidWD(_WD):
         raise RuntimeError(f"unsupported embedded command: {method} {path}")
 
     def new_session(self, profile=None, cache=None):
-        _ANDROID.reset()
+        _ANDROID.reset(self.lane)
         self.session_id = "android"
         return self.session_id
 
     def alive(self):
         try:
-            return bool(_ANDROID.alive())
+            return bool(_ANDROID.alive(self.lane))
         except Exception:
             return False
 
@@ -1568,9 +1579,9 @@ class AndroidWD(_WD):
         pass
 
 
-def WD(base=None, engine="chrome"):
+def WD(base=None, engine="chrome", lane="fb0"):
     if ANDROID_EMBEDDED:
-        return AndroidWD(base, engine)
+        return AndroidWD(base, engine, lane)
     return _WD(base, engine)
 
 # ------------------------------------------------------------------ driver
@@ -2005,7 +2016,7 @@ def page_error(body):
 
 
 def register_account(mailbox, password, first, last, sex, dob, interactive=True, otp_timeout=240,
-                     confirm_mode="landed", engine="auto"):
+                     confirm_mode="landed", engine="auto", lane="fb0"):
     proc = handle = wd = None
     uid = ""
     temp_profile = ""
@@ -2019,7 +2030,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         log(f"[*] engine {engine}")
         proc, base, handle = start_driver(engine)
         phase("driver up")
-        wd = WD(base, engine)
+        wd = WD(base, engine, lane=lane)
         temp_profile = os.path.join(CHROME_HOME, f"reg_{int(time.time())}_{random.randint(1000, 9999)}")
         temp_cache = os.path.join(temp_profile, "cache")
         os.makedirs(temp_cache, exist_ok=True)
@@ -2039,7 +2050,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                     except Exception:
                         pass
                 proc, base, handle = start_driver(engine)
-            wd = WD(base, engine)
+            wd = WD(base, engine, lane=lane)
             wd.new_session(profile=temp_profile, cache=temp_cache)
             return wd
 
@@ -2382,8 +2393,10 @@ def view_accounts():
         print(f"\n  {paint(f'... showing last 15 of {len(rows)}', Palette.DIM, Palette.MUTED)}")
 
 
-def quick_create(cfg, target, shared_password=""):
+def quick_create(cfg, target, shared_password="", lane="fb0"):
     apply_runtime(cfg)
+    lane = str(lane or "fb0")
+    set_log_prefix("[%s] " % lane if lane != "fb0" else "[fb] ")
     cap = max(target * max(1, int(cfg.get("reuse_attempts", 2))) + 2, target)
     made = confirmed_total = created_total = attempts = 0
     misses = 0
@@ -2417,7 +2430,7 @@ def quick_create(cfg, target, shared_password=""):
                 mailbox, password, first, last, sex, dob,
                 interactive=sys.stdin.isatty(), otp_timeout=int(cfg.get("otp_timeout", 240)),
                 confirm_mode=cfg.get("confirm_mode", "landed"),
-                engine=cfg.get("engine", "auto"),
+                engine=cfg.get("engine", "auto"), lane=lane,
             )
             status = save_account(mailbox, password, first, last, uid, status, cookies, cfg)
             if uid:
@@ -2447,6 +2460,7 @@ def quick_create(cfg, target, shared_password=""):
             prefetched = new_inbox()
     elapsed = max(1, round(time.time() - started))
     return {
+        "lane": lane,
         "made": made,
         "confirmed": confirmed_total,
         "created": created_total,
@@ -2455,6 +2469,67 @@ def quick_create(cfg, target, shared_password=""):
         "seconds": elapsed,
         "per_minute": round(made / elapsed * 60, 1) if made else 0,
     }
+
+
+
+def split_targets(total, workers):
+    total = max(0, int(total))
+    workers = max(1, int(workers))
+    base, extra = divmod(total, workers)
+    return [base + (1 if index < extra else 0) for index in range(workers)]
+
+
+def quick_create_multi(cfg, target, shared_password="", instances=1):
+    """Run N isolated lanes in parallel and merge their counters."""
+    target = max(0, int(target))
+    instances = max(1, min(6, int(instances or 1)))
+    active = min(instances, target) if target else 0
+    if active <= 1:
+        result = quick_create(cfg, target, shared_password, lane="fb0")
+        result["instances"] = 1
+        return result
+    apply_runtime(cfg)
+    chunks = split_targets(target, active)
+    log(f"[*] {active} lanes · target split {(' + '.join(str(chunk) for chunk in chunks))}"
+        f" · {target} accounts")
+    started = time.time()
+    results = []
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=active, thread_name_prefix="chand-lane") as pool:
+        futures = []
+        for index, chunk in enumerate(chunks):
+            lane = "fb%d" % index
+            futures.append(pool.submit(quick_create, cfg, chunk, shared_password, lane))
+        for future in futures:
+            try:
+                results.append(future.result())
+            except Exception as exc:
+                results.append({
+                    "made": 0, "confirmed": 0, "created": 0, "target": 0,
+                    "attempts": 0, "seconds": 1, "per_minute": 0,
+                    "errors": ["lane crashed: %s: %s" % (type(exc).__name__, exc)],
+                })
+    elapsed = max(1, round(time.time() - started))
+    made = sum(int(item.get("made") or 0) for item in results)
+    aggregated = {
+        "instances": active,
+        "made": made,
+        "confirmed": sum(int(item.get("confirmed") or 0) for item in results),
+        "created": sum(int(item.get("created") or 0) for item in results),
+        "target": target,
+        "attempts": sum(int(item.get("attempts") or 0) for item in results),
+        "seconds": elapsed,
+        "per_minute": round(made / elapsed * 60, 1) if made else 0,
+        "lanes": [
+            {"lane": item.get("lane", "fb%d" % index),
+             "made": item.get("made", 0),
+             "attempts": item.get("attempts", 0)}
+            for index, item in enumerate(results)
+        ],
+    }
+    log(f"  {paint('all lanes done', Palette.MOSS)} {made}/{target} in {elapsed}s"
+        f" · {aggregated['per_minute']}/min")
+    return aggregated
 
 
 def auto_create(cfg):

@@ -52,15 +52,16 @@ def _install_tee():
     _TEE_INSTALLED = True
 
 
-def exec_js(code, args_json="[]", timeout_ms=25000, async_=False):
-    raw = Bridge.exec(str(code), str(args_json), int(timeout_ms), bool(async_))
+def exec_js(lane, code, args_json="[]", timeout_ms=25000, async_=False):
+    raw = Bridge.exec(str(lane or "fb0"), str(code), str(args_json),
+                      int(timeout_ms), bool(async_))
     if raw is None:
         return None
     return json.loads(str(raw))
 
 
-def cookies():
-    raw = Bridge.cookies()
+def cookies(lane="fb0"):
+    raw = Bridge.cookies(str(lane or "fb0"))
     return json.loads(str(raw or "[]"))
 
 
@@ -68,24 +69,24 @@ def diag():
     return str(Bridge.diag())
 
 
-def navigate(url):
-    Bridge.navigate(str(url))
+def navigate(lane, url):
+    Bridge.navigate(str(lane or "fb0"), str(url))
 
 
-def url():
-    return str(Bridge.url() or "")
+def url(lane="fb0"):
+    return str(Bridge.url(str(lane or "fb0")) or "")
 
 
-def clear_cookies():
-    Bridge.clearCookies()
+def clear_cookies(lane="fb0"):
+    Bridge.clearCookies(str(lane or "fb0"))
 
 
-def reset():
-    Bridge.reset()
+def reset(lane="fb0"):
+    Bridge.reset(str(lane or "fb0"))
 
 
-def alive():
-    return bool(Bridge.alive())
+def alive(lane="fb0"):
+    return bool(Bridge.alive(str(lane or "fb0")))
 
 
 def stopped():
@@ -108,11 +109,12 @@ def _load_core():
     return importlib.import_module("chand_bypass")
 
 
-def run(count=1, password=""):
+def run(count=1, password="", instances=1):
     _install_tee()
     try:
         count = max(1, min(10000, int(count)))
         password = str(password or "")
+        instances = max(1, min(6, int(instances or 1)))
         App.state("Warming up the embedded engine")
         os.environ["CHAND_HOME"] = str(App.storageRoot())
         core = _load_core()
@@ -130,6 +132,7 @@ def run(count=1, password=""):
             "confirm_mode": "landed",
             "xlsx": True,
             "xlsx_path": "exports/accounts.xlsx",
+            "instances": instances,
             "twofa_enroll": True,
             "profile_picture": False,
             "reuse_attempts": 2,
@@ -142,8 +145,9 @@ def run(count=1, password=""):
                 App.log("[!] All files access not granted; writing to app-private storage\n")
         except Exception:
             pass
-        App.state("Creating %d account%s" % (count, "" if count == 1 else "s"))
-        result = core.quick_create(cfg, count, password)
+        lanes = min(instances, count)
+        App.state("Creating %d account(s) on %d lane(s)" % (count, lanes))
+        result = core.quick_create_multi(cfg, count, password, lanes)
         App.finished(json.dumps(result))
     except Exception:
         text = traceback.format_exc()
