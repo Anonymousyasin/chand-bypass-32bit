@@ -124,7 +124,11 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 | `xlsx` | `true` | append each account to its platform workbook |
 | `xlsx_path_facebook` | `exports/facebook_accounts.xlsx` | Facebook workbook path relative to the output folder |
 | `xlsx_path_instagram` | `exports/instagram_accounts.xlsx` | Instagram workbook path relative to the output folder |
-| `twofa_enroll` | `false` | generate a TOTP secret per account |
+| `twofa_enroll` | `false` | enroll the authenticator app per account and save the key only after Facebook confirms it |
+| `captcha` | `auto` | `auto` = solve the checkpoint captcha when `captcha_key` is set |
+| `captcha_provider` | `2captcha` | solver service: `2captcha`, `tigercaptcha` or `achicaptcha` |
+| `captcha_key` | empty | api key for the captcha solver |
+| `captcha_base` | empty | override the solver base url |
 
 Menu: `1` facebook maker, `2` instagram maker, `3` accounts, `4` settings (includes instances), `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
 
@@ -133,11 +137,17 @@ CLI examples:
 ```bash
 python chand_bypass.py -n 3 --confirm-mode landed
 python chand_bypass.py -n 1 --engine firefox --xlsx --2fa
+python chand_bypass.py -n 1 --2fa --captcha-key YOURKEY --captcha-provider 2captcha
+python chand_bypass.py --2fa-retry
 python chand_bypass.py -n 20 --instances 4
 python chand_bypass.py --help
 ```
 
-Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--platform facebook|instagram`, `--xlsx/--no-xlsx`, `--xlsx-path` (workbook for the selected platform), `--2fa`, `--instances 1-6`.
+Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--platform facebook|instagram`, `--xlsx/--no-xlsx`, `--xlsx-path` (workbook for the selected platform), `--2fa`, `--2fa-retry`, `--captcha-key`, `--captcha-provider`, `--instances 1-6`.
+
+### 2FA and the checkpoint
+
+Facebook gates security settings on fresh accounts behind a checkpoint with an image captcha. The tool detects that page, grabs the captcha image from the live session, sends it to the configured solver (`2captcha`, `tigercaptcha` or `achicaptcha`), types the answer back into the same session, and then enables the authenticator app through the accounts-center GraphQL mutations (`generate TOTP key` then `enable TOTP` with a code computed against the server clock). The key is written to the workbook only when Facebook accepts the code and reports the app enabled. Accounts that never got a key can be retried later with `--2fa-retry` (for example after the checkpoint clears or after adding a `captcha_key`).
 
 ### Standalone
 

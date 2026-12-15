@@ -23,8 +23,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 import zlib
+from email import utils as email_utils
 from email.header import decode_header
 from xml.sax.saxutils import escape, unescape
 
@@ -221,6 +223,10 @@ DEFAULT_CONFIG = {
     "pfp_dir": "profiles/pfp",
     "twofa_enroll": False,
     "twofa_store": "state/2fa.json",
+    "captcha": "auto",
+    "captcha_provider": "2captcha",
+    "captcha_key": "",
+    "captcha_base": "",
 }
 
 
@@ -2330,6 +2336,108 @@ def complete_confirmation(wd, mailbox, otp_timeout=240, interactive=True):
     raise RuntimeError("no confirmation code available")
 
 
+# ------------------------------------------------------------------ captcha
+CAPTCHA_PROVIDERS = ("2captcha", "tigercaptcha", "achicaptcha")
+
+
+def _json_request(url, payload, timeout=40):
+    data = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8", "ignore"))
+
+
+def _captcha_poll(url, payload, pick, timeout=120):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(3)
+        try:
+            data = _json_request(url, payload, timeout=30)
+        except Exception:
+            continue
+        answer = pick(data)
+        if answer:
+            return answer
+        status = str(data.get("status") or "").lower()
+        if status == "error":
+            return ""
+    return ""
+
+
+def _captcha_image(image):
+    text = str(image or "")
+    return text.split(",", 1)[1] if text.startswith("data:") else text
+
+
+def solve_captcha(image, cfg=None):
+    """Solve one captcha image through the configured paid service."""
+    cfg = cfg or load_config()
+    key = str(cfg.get("captcha_key") or "").strip()
+    provider = str(cfg.get("captcha_provider") or "2captcha").strip().lower()
+    if not key:
+        log("[!] captcha: no captcha_key configured")
+        return ""
+    body = _captcha_image(image)
+    if not body:
+        log("[!] captcha: empty image")
+        return ""
+    log(f"[*] captcha: sending to {provider}")
+    if provider == "tigercaptcha":
+        base = str(cfg.get("captcha_base") or "https://api.tigercaptcha.com").rstrip("/")
+        task = _json_request(base + "/createTask", {
+            "clientKey": key,
+            "task": {"type": "FacebookCaptchaImage", "body": body},
+        })
+        task_id = task.get("taskId")
+        if not task_id:
+            log(f"[!] captcha: create failed {str(task)[:160]}")
+            return ""
+        return _captcha_poll(base + "/getTaskResult", {"clientKey": key, "taskId": task_id},
+                             lambda d: ((d.get("solution") or {}).get("text") or "").strip())
+    if provider == "achicaptcha":
+        base = str(cfg.get("captcha_base") or "https://api.achicaptcha.com").rstrip("/")
+        task = _json_request(base + "/createTask", {
+            "clientKey": key,
+            "task": {"type": "ImageToTextTask", "image": body, "subType": "facebook"},
+        })
+        task_id = task.get("taskId")
+        if not task_id:
+            log(f"[!] captcha: create failed {str(task)[:160]}")
+            return ""
+        return _captcha_poll(base + "/getTaskResult", {"clientKey": key, "taskId": task_id},
+                             lambda d: (str(d.get("solution") or "").strip()))
+    base = str(cfg.get("captcha_base") or "https://2captcha.com").rstrip("/")
+    form = urllib.parse.urlencode({"method": "base64", "key": key, "body": body}).encode()
+    try:
+        request = urllib.request.Request(base + "/in.php", data=form)
+        reply = urllib.request.urlopen(request, timeout=40).read().decode("utf-8", "ignore")
+    except Exception as exc:
+        log(f"[!] captcha: submit failed {type(exc).__name__}: {str(exc)[:120]}")
+        return ""
+    if not reply.startswith("OK|"):
+        log(f"[!] captcha: submit rejected {reply[:120]}")
+        return ""
+    task_id = reply.split("|", 1)[1]
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        time.sleep(4)
+        try:
+            result = urllib.request.urlopen(
+                f"{base}/res.php?key={urllib.parse.quote(key)}&action=get&id={task_id}",
+                timeout=30).read().decode("utf-8", "ignore")
+        except Exception:
+            continue
+        if result.startswith("OK|"):
+            return result.split("|", 1)[1].strip()
+        if result != "CAPCHA_NOT_READY":
+            log(f"[!] captcha: solve failed {result[:120]}")
+            return ""
+    return ""
+
+
 TWOFA_URLS = (
     "https://www.facebook.com/settings/?tab=security",
     "https://m.facebook.com/settings/security/",
@@ -2409,17 +2517,236 @@ return JSON.stringify({ ok: true, button: '', field: field.name || field.id });
 """
 
 
-def enroll_twofa(wd, password=""):
+CHECKPOINT_PROBE_JS = TWOFA_VIS_JS + r"""
+return JSON.stringify({
+  url: location.href,
+  text: document.body ? document.body.innerText.slice(0, 500) : '',
+  captcha: !!document.querySelector("img[src*='/captcha/'],img[src*='tfbimage']"),
+  input: !!Array.from(document.querySelectorAll('input')).filter(vis)
+    .find((el) => !/hidden|checkbox|radio/i.test(el.type || '')),
+  go: !!Array.from(document.querySelectorAll('div[role=button],button')).filter(vis)
+    .find((el) => /^continue$/i.test((el.innerText || '').trim())),
+});
+"""
+
+CAPTCHA_GRAB_JS = r"""
+const done = arguments[arguments.length - 1];
+const img = document.querySelector("img[src*='/captcha/'],img[src*='tfbimage']");
+if (!img) { done(''); }
+else {
+  fetch(img.src, { credentials: 'include' })
+    .then((r) => r.blob())
+    .then((blob) => {
+      const reader = new FileReader();
+      reader.onload = () => done(String(reader.result || ''));
+      reader.readAsDataURL(blob);
+    })
+    .catch(() => done(''));
+}
+"""
+
+CAPTCHA_FILL_JS = TWOFA_VIS_JS + r"""
+const value = String(arguments[0] || '');
+const field = Array.from(document.querySelectorAll('input')).filter(vis)
+  .find((el) => !/hidden|checkbox|radio|submit|button/i.test(attr(el, 'type') || 'text'));
+if (!field) return JSON.stringify({ ok: false, reason: 'no-input' });
+field.focus();
+const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+if (desc && desc.set) desc.set.call(field, value); else field.value = value;
+field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+field.dispatchEvent(new Event('change', { bubbles: true }));
+const button = Array.from(document.querySelectorAll('div[role=button],button')).filter(vis)
+  .find((el) => /^(continue|submit|next)$/i.test((el.innerText || '').trim()));
+if (button) button.click();
+return JSON.stringify({ ok: true, button: button ? (button.innerText || '').trim() : '' });
+"""
+
+PAGE_TOKENS_JS = r"""
+const html = document.documentElement.innerHTML;
+const grab = (re) => { const m = html.match(re); return m ? m[1] : ''; };
+return JSON.stringify({
+  dtsg: grab(/"DTSGInitialData"[^}]*"token":"([^"]+)"/) || grab(/name="fb_dtsg" value="([^"]+)"/),
+  lsd: grab(/"LSD"[^}]*"token":"([^"]+)"/) || grab(/name="lsd" value="([^"]+)"/),
+  uid: (document.cookie.match(/c_user=(\d+)/) || [])[1] || '',
+});
+"""
+
+TWOFA_GRAPHQL_JS = r"""
+const done = arguments[arguments.length - 1];
+const payload = arguments[0] || {};
+const body = new URLSearchParams({
+  av: payload.uid, __user: payload.uid, __a: '1',
+  fb_dtsg: payload.dtsg, lsd: payload.lsd,
+  fb_api_caller_class: 'RelayModern',
+  fb_api_req_friendly_name: payload.name,
+  variables: JSON.stringify(payload.variables),
+  doc_id: payload.doc_id,
+});
+fetch('https://accountscenter.facebook.com/api/graphql/', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  body: body.toString(),
+  credentials: 'include',
+}).then((r) => r.text().then((text) => done(JSON.stringify({
+  status: r.status, date: r.headers.get('Date'), body: text,
+})))).catch((e) => done(JSON.stringify({ error: String(e) })));
+"""
+
+TWOFA_GENERATE_DOC = "9837172312995248"
+TWOFA_ENABLE_DOC = "29164158613231327"
+
+
+def _graphql_reply(wd, tokens, name, doc_id, variables):
+    payload = {
+        "uid": tokens.get("uid"), "dtsg": tokens.get("dtsg"), "lsd": tokens.get("lsd"),
+        "name": name, "doc_id": doc_id, "variables": variables,
+    }
+    try:
+        raw = wd.execute_async(TWOFA_GRAPHQL_JS, [payload], timeout=40)
+        data = json.loads(raw or "{}")
+    except Exception as exc:
+        log(f"[!] 2fa: graphql {name} failed {type(exc).__name__}: {str(exc)[:120]}")
+        return None, None
+    body = str(data.get("body") or "")
+    if body.startswith("for (;;);"):
+        body = body[len("for (;;);"):]
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
+        log(f"[!] 2fa: graphql {name} bad reply {body[:140]!r}")
+        return None, None
+    server_time = None
+    if data.get("date"):
+        try:
+            server_time = email_utils.parsedate_to_datetime(data["date"]).timestamp()
+        except Exception:
+            server_time = None
+    return parsed, server_time
+
+
+def graphql_enroll_twofa(wd, password=""):
+    """Enable the authenticator app through the accounts-center GraphQL mutations."""
+    try:
+        tokens = json.loads(wd.execute(PAGE_TOKENS_JS) or "{}")
+    except Exception:
+        tokens = {}
+    if not (tokens.get("dtsg") and tokens.get("uid")):
+        log("[!] 2fa: no fb_dtsg on the page")
+        return ""
+    client_id = str(uuid.uuid4())
+    base = {"actor_id": tokens["uid"], "account_id": tokens["uid"],
+            "account_type": "FACEBOOK", "device_id": "device_id_fetch_datr",
+            "fdid": "device_id_fetch_datr"}
+    generated, server_time = _graphql_reply(
+        wd, tokens, "useFXSettingsTwoFactorGenerateTOTPKeyMutation", TWOFA_GENERATE_DOC,
+        {"input": dict(base, client_mutation_id=client_id)})
+    if not generated:
+        return ""
+    node = ((generated.get("data") or {}).get("xfb_two_factor_generate_totp_key") or {})
+    if generated.get("errors"):
+        errors = generated["errors"]
+        log(f"[!] 2fa: generate error {str(errors[0].get('summary') or errors[0].get('message'))[:140]}")
+        return ""
+    if not node.get("success"):
+        log(f"[!] 2fa: generate refused {(node.get('error_message') or 'unknown')[:120]}")
+        return ""
+    secret = str(((node.get("totp_key") or {}).get("key_text")) or "").replace(" ", "").upper()
+    if not secret:
+        log("[!] 2fa: no setup key in the reply")
+        return ""
+    log(f"[*] 2fa: setup key from facebook ({len(secret)} chars)")
+    code = totp(secret, server_time)
+    enabled, _ = _graphql_reply(
+        wd, tokens, "useFXSettingsTwoFactorEnableTOTPMutation", TWOFA_ENABLE_DOC,
+        {"input": dict(base, client_mutation_id=str(uuid.uuid4()), verification_code=code)})
+    if not enabled:
+        return ""
+    node = ((enabled.get("data") or {}).get("xfb_two_factor_enable_totp") or {})
+    if enabled.get("errors"):
+        errors = enabled["errors"]
+        log(f"[!] 2fa: enable error {str(errors[0].get('summary') or errors[0].get('message'))[:140]}")
+        return ""
+    if node.get("success"):
+        log("[+] 2fa: authenticator app enabled")
+        return secret
+    log(f"[!] 2fa: enable refused {(node.get('error_message') or 'unknown')[:120]}")
+    return ""
+
+
+def pass_checkpoint(wd, cfg, deadline, password=""):
+    """Clear facebook's human checkpoint (image captcha) when it blocks settings."""
+    rounds = 0
+    while time.time() < deadline:
+        try:
+            state = json.loads(wd.execute(CHECKPOINT_PROBE_JS) or "{}")
+        except Exception:
+            state = {}
+        url = str(state.get("url") or "")
+        if "checkpoint" not in url.lower():
+            return True
+        text = str(state.get("text") or "")
+        log(f"[*] 2fa: checkpoint · {text[:100]!r}")
+        if state.get("captcha") and state.get("input"):
+            rounds += 1
+            if rounds > 6:
+                break
+            image = ""
+            try:
+                image = wd.execute_async(CAPTCHA_GRAB_JS, timeout=25) or ""
+            except Exception:
+                image = ""
+            answer = solve_captcha(image, cfg) if image else ""
+            if not answer:
+                log("[!] 2fa: captcha could not be solved")
+                return False
+            try:
+                filled = wd.execute(CAPTCHA_FILL_JS, [answer])
+            except Exception as exc:
+                filled = f"{type(exc).__name__}: {exc}"
+            log(f"[*] 2fa: captcha answer {answer!r} -> {str(filled)[:120]}")
+            time.sleep(8)
+            continue
+        if state.get("go"):
+            try:
+                wd.execute("""const els = document.querySelectorAll('div[role=button],button');
+                  for (const el of els) {
+                    const box = el.getBoundingClientRect();
+                    if (box.width > 0 && /^continue$/i.test((el.innerText || '').trim())) {
+                      el.click(); return 1;
+                    }
+                  }
+                  return 0;""")
+            except Exception:
+                pass
+            time.sleep(4)
+            continue
+        time.sleep(4)
+    try:
+        return "checkpoint" not in (wd.url() or "").lower()
+    except Exception:
+        return False
+
+
+def enroll_twofa(wd, password="", cfg=None):
     """Turn on the authenticator app for real; return the secret only once FB confirms it."""
+    cfg = cfg or load_config()
     log("[*] 2fa: enrolling the authenticator app")
     try:
         wd.nav(TWOFA_URLS[0])
     except Exception as exc:
         log(f"[!] 2fa: nav failed {type(exc).__name__}: {str(exc)[:120]}")
+    if not pass_checkpoint(wd, cfg, time.time() + 150, password):
+        log("[!] 2fa: checkpoint would not clear")
+        return ""
+    secret = graphql_enroll_twofa(wd, password)
+    if secret:
+        return secret
+    log("[*] 2fa: falling back to the settings dialog")
     clicked_setup = False
     secret = ""
     submitted_at = 0.0
     deadline = time.time() + 90
+
     while time.time() < deadline:
         try:
             raw = wd.execute(TWOFA_PROBE_JS)
@@ -2486,6 +2813,67 @@ def enroll_twofa(wd, password=""):
         time.sleep(1.5)
     log("[!] 2fa: enrollment did not complete")
     return ""
+
+
+def retry_twofa(cfg=None):
+    """Try to finish 2fa for saved facebook accounts that have no key yet."""
+    cfg = cfg or load_config()
+    target = asset_path(platform_xlsx_path(cfg, "facebook"))
+    rows = xlsx_reseat(xlsx_read(target), XLSX_HEADER)
+    if len(rows) <= 1:
+        log("[!] 2fa retry: no accounts in the workbook")
+        return 0
+    enabled = 0
+    engine = choose_engine(cfg)
+    proc, base, handle = start_driver(engine)
+    try:
+        for row in rows[1:]:
+            uid, password = str(row[0] or ""), str(row[1] or "")
+            if not uid.isdigit() or str(row[2] or "").strip():
+                continue
+            jar = {}
+            for part in str(row[3] or "").split(";"):
+                name, sep, value = part.strip().partition("=")
+                if name and sep:
+                    jar[name.strip()] = value.strip()
+            if not jar.get("c_user"):
+                continue
+            log("")
+            log(f"[*] 2fa retry {uid}")
+            wd = WD(base, engine)
+            try:
+                wd.new_session()
+                wd.nav("https://www.facebook.com/")
+                time.sleep(1.5)
+                for name, value in jar.items():
+                    wd._req("POST", wd._s("/cookie"), {
+                        "cookie": {"name": name, "value": value,
+                                   "domain": ".facebook.com", "path": "/"}}, timeout=10)
+                wd.nav(TWOFA_URLS[0])
+                if not pass_checkpoint(wd, cfg, time.time() + 120, password):
+                    log("[!] 2fa retry: checkpoint still blocks this account")
+                    continue
+                secret = graphql_enroll_twofa(wd, password)
+                if secret:
+                    row[2] = secret
+                    enabled += 1
+                    xlsx_write(target, rows)
+                    log(f"[+] 2fa retry: key saved for {uid}")
+            except Exception as exc:
+                log(f"[!] 2fa retry: {type(exc).__name__}: {str(exc)[:120]}")
+            finally:
+                try:
+                    wd.quit()
+                except Exception:
+                    pass
+    finally:
+        stop_process_group(proc)
+        try:
+            handle.close()
+        except Exception:
+            pass
+    log(f"[*] 2fa retry done: {enabled} enabled")
+    return enabled
 
 
 ERROR_SIGNS = (
@@ -4155,6 +4543,12 @@ def cli_main(argv=None):
     parser.add_argument("--no-xlsx", dest="xlsx", action="store_false", help="skip xlsx append")
     parser.add_argument("--xlsx-path", default="", help="workbook path for the selected platform")
     parser.add_argument("--2fa", dest="twofa", action="store_true", help="generate a 2fa secret per account")
+    parser.add_argument("--2fa-retry", dest="twofa_retry", action="store_true",
+                        help="finish 2fa for saved facebook accounts that have no key yet")
+    parser.add_argument("--captcha-key", default="", help="api key for the captcha solver")
+    parser.add_argument("--captcha-provider", default="",
+                        choices=["", "2captcha", "tigercaptcha", "achicaptcha"],
+                        help="captcha solver service")
     parser.add_argument("--instances", type=int, default=0,
                         help="parallel lanes, 1-6 (0 = use config)")
     args = parser.parse_args(argv)
@@ -4166,6 +4560,14 @@ def cli_main(argv=None):
         cfg[xlsx_key(args.platform)] = args.xlsx_path
     if args.twofa:
         cfg["twofa_enroll"] = True
+    if args.captcha_key:
+        cfg["captcha_key"] = args.captcha_key
+    if args.captcha_provider:
+        cfg["captcha_provider"] = args.captcha_provider
+    if args.twofa_retry:
+        apply_runtime(cfg)
+        retry_twofa(cfg)
+        return
     if args.confirm_mode:
         cfg["confirm_mode"] = args.confirm_mode
     if args.engine:
