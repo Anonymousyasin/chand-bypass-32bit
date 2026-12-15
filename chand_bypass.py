@@ -1779,34 +1779,37 @@ const pick = (label, want) => new Promise((resolve) => {
   const attempt = () => {
     const combo = document.querySelector('[aria-label="' + label + '"]');
     if (!combo) {
-      if (Date.now() - t0 > 3000) return resolve(false);
-      return setTimeout(attempt, 100);
+      if (Date.now() - t0 > 900) return resolve(false);
+      return setTimeout(attempt, 40);
     }
     const nvis = [...document.querySelectorAll('[role=option]')].filter(vis).length;
     const expanded = combo.getAttribute('aria-expanded') === 'true';
-    if (!openedAt || (!expanded && nvis === 0 && Date.now() - openedAt > 700 && opens < 3)) {
+    if (!openedAt || (!expanded && nvis === 0 && Date.now() - openedAt > 350 && opens < 2)) {
       openedAt = Date.now();
       opens += 1;
-      fire(document.querySelector('[aria-label="' + label + '"]') || combo);
+      fire(combo);
     }
     const all = [...document.querySelectorAll('[role=option]')];
-    let el = all.filter(vis).find((o) => (o.innerText || '').trim() === String(want));
+    const el = all.filter(vis).find((o) => (o.innerText || '').trim() === String(want));
     if (el) { fire(el); return resolve(true); }
-    if (Date.now() - t0 > 3500) {
+    if (Date.now() - t0 > 1400) {
       const leftover = document.querySelector('[aria-label="' + label + '"]');
       if (leftover) fire(leftover);
       return resolve(false);
     }
-    setTimeout(attempt, 100);
+    setTimeout(attempt, 40);
   };
-  setTimeout(attempt, 100);
+  setTimeout(attempt, 40);
 });
 (async () => {
   const results = {};
-  results.day = await pick('Select day', payload.day);
-  results.month = await pick('Select month', payload.month);
-  results.year = await pick('Select year', payload.year);
-  results.gender = await pick('Gender', payload.gender);
+  const [day, month, year, gender] = await Promise.all([
+    pick('Select day', payload.day),
+    pick('Select month', payload.month),
+    pick('Select year', payload.year),
+    pick('Gender', payload.gender),
+  ]);
+  results.day = day; results.month = month; results.year = year; results.gender = gender;
   done(results);
 })();
 """
@@ -1823,10 +1826,10 @@ return true;
 
 def select_combo(wd, label, value):
     wd.click(f'[aria-label="{label}"]', timeout=12)
-    time.sleep(0.3)
+    time.sleep(0.12)
     if not wd.execute(PICK_OPTION_JS, [str(value)]):
         log(f"[!] option {value!r} not found for {label}")
-    time.sleep(0.2)
+    time.sleep(0.05)
     return ""
 
 
