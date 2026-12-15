@@ -2374,19 +2374,29 @@ def _captcha_image(image):
 
 
 def local_captcha_ocr(image):
-    """Read a captcha offline with ddddocr when it is installed."""
+    """Read a captcha offline: ddddocr when installed, else pure-python capsnap."""
     global _LOCAL_OCR
+    data = base64.b64decode(_captcha_image(image).encode("ascii", "ignore"))
     try:
         import ddddocr
     except Exception:
+        ddddocr = None
+    if ddddocr is not None:
+        try:
+            if _LOCAL_OCR is None:
+                _LOCAL_OCR = ddddocr.DdddOcr(show_ad=False)
+            return str(_LOCAL_OCR.classification(data) or "").strip()
+        except Exception as exc:
+            log(f"[!] captcha: ddddocr {type(exc).__name__}: {str(exc)[:100]}")
+    try:
+        from capsnap import OCR
+    except Exception:
         return ""
     try:
-        if _LOCAL_OCR is None:
-            _LOCAL_OCR = ddddocr.DdddOcr(show_ad=False)
-        data = base64.b64decode(_captcha_image(image).encode("ascii", "ignore"))
-        return str(_LOCAL_OCR.classification(data) or "").strip()
+        result = OCR().read_bytes(data)
+        return str(getattr(result, "text", "") or "").strip()
     except Exception as exc:
-        log(f"[!] captcha: local ocr {type(exc).__name__}: {str(exc)[:100]}")
+        log(f"[!] captcha: capsnap {type(exc).__name__}: {str(exc)[:100]}")
         return ""
 
 

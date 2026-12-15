@@ -149,7 +149,7 @@ Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confi
 
 Facebook gates security settings on fresh accounts behind a checkpoint with an image captcha. The tool detects that page, grabs the captcha image from the live session, sends it to the configured solver (`2captcha`, `tigercaptcha`, `achicaptcha` or local `ddddocr`), types the answer back into the same session, and then enables the authenticator app through the accounts-center GraphQL mutations (`generate TOTP key` then `enable TOTP` with a code computed against the server clock). The key is written to the workbook only when Facebook accepts the code and reports the app enabled. Accounts that never got a key can be retried later with `--2fa-retry` (for example after the checkpoint clears or after adding a `captcha_key`).
 
-Local OCR uses [ddddocr](https://github.com/sml2h3/ddddocr) (`pip install ddddocr`, MIT, ONNX model, 64-bit hosts only). It reads text captchas offline with no api key; the paid services are more reliable on Facebook's distorted images. On 32-bit Android, `onnxruntime` is not available, so use an api solver there.
+Local OCR uses [ddddocr](https://github.com/sml2h3/ddddocr) (`pip install ddddocr`, MIT, ONNX model) or the pure-python [capsnap](https://github.com/anbuinfosec/capsnap) fallback. It reads text captchas offline with no api key; the paid services are more reliable on Facebook's distorted images. On 32-bit Android, `onnxruntime` is not available, so capsnap or an api solver is the local option there.
 
 ### Standalone
 
