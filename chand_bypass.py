@@ -1772,44 +1772,44 @@ const fire = (el) => {
     el.dispatchEvent(new C(type, { bubbles: true, cancelable: true, view: window, button: 0 }));
   }
 };
-const pick = (label, want) => new Promise((resolve) => {
-  const t0 = Date.now();
-  let openedAt = 0;
-  let opens = 0;
-  const attempt = () => {
-    const combo = document.querySelector('[aria-label="' + label + '"]');
-    if (!combo) {
-      if (Date.now() - t0 > 900) return resolve(false);
-      return setTimeout(attempt, 40);
+const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pick = async (label, want) => {
+  const wantN = norm(want);
+  const combo = () => document.querySelector('[aria-label="' + label + '"]');
+  let target = null;
+  for (let i = 0; i < 30 && !target; i++) {
+    target = combo();
+    if (!target) await sleep(30);
+  }
+  if (!target) return false;
+  for (let round = 0; round < 3; round++) {
+    const opts = () => [...document.querySelectorAll('[role=option]')].filter(vis);
+    if (!opts().length) {
+      fire(target);
+      for (let i = 0; i < 12 && !opts().length; i++) await sleep(30);
     }
-    const nvis = [...document.querySelectorAll('[role=option]')].filter(vis).length;
-    const expanded = combo.getAttribute('aria-expanded') === 'true';
-    if (!openedAt || (!expanded && nvis === 0 && Date.now() - openedAt > 350 && opens < 2)) {
-      openedAt = Date.now();
-      opens += 1;
-      fire(combo);
+    const list = opts();
+    const el = list.find((o) => norm(o.innerText) === wantN)
+      || list.find((o) => norm(o.innerText).startsWith(wantN))
+      || list.find((o) => norm(o.innerText).includes(wantN));
+    if (el) { fire(el); await sleep(40); return true; }
+    if (list.length) {
+      const cur = combo() || target;
+      if (cur && cur.getAttribute('aria-expanded') === 'true') fire(cur);
+      await sleep(60);
     }
-    const all = [...document.querySelectorAll('[role=option]')];
-    const el = all.filter(vis).find((o) => (o.innerText || '').trim() === String(want));
-    if (el) { fire(el); return resolve(true); }
-    if (Date.now() - t0 > 1400) {
-      const leftover = document.querySelector('[aria-label="' + label + '"]');
-      if (leftover) fire(leftover);
-      return resolve(false);
-    }
-    setTimeout(attempt, 40);
-  };
-  setTimeout(attempt, 40);
-});
+  }
+  const left = combo();
+  if (left && left.getAttribute('aria-expanded') === 'true') fire(left);
+  return false;
+};
 (async () => {
   const results = {};
-  const [day, month, year, gender] = await Promise.all([
-    pick('Select day', payload.day),
-    pick('Select month', payload.month),
-    pick('Select year', payload.year),
-    pick('Gender', payload.gender),
-  ]);
-  results.day = day; results.month = month; results.year = year; results.gender = gender;
+  results.day = await pick('Select day', payload.day);
+  results.month = await pick('Select month', payload.month);
+  results.year = await pick('Select year', payload.year);
+  results.gender = await pick('Gender', payload.gender);
   done(results);
 })();
 """
@@ -1818,19 +1818,72 @@ SUBMIT_JS = r"""
 const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
 const btn = [...document.querySelectorAll('[role=button], button')].filter(vis)
   .find((e) => (e.innerText || '').trim().toLowerCase() === 'submit');
-if (!btn) return false;
-btn.click();
-return true;
+if (!btn) return 'missing';
+if (btn.getAttribute('aria-disabled') === 'true' || btn.disabled) return 'disabled';
+const fire = (el) => {
+  el.scrollIntoView({ block: 'center' });
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    const C = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+    el.dispatchEvent(new C(type, { bubbles: true, cancelable: true, view: window, button: 0 }));
+  }
+  el.click();
+};
+fire(btn);
+return 'clicked';
 """
 
 
 def select_combo(wd, label, value):
-    wd.click(f'[aria-label="{label}"]', timeout=12)
-    time.sleep(0.12)
-    if not wd.execute(PICK_OPTION_JS, [str(value)]):
+    ok = wd.execute_async(PICK_ONE_JS, [{"label": label, "value": str(value)}])
+    if not ok:
         log(f"[!] option {value!r} not found for {label}")
-    time.sleep(0.05)
     return ""
+
+
+PICK_ONE_JS = r"""
+const done = arguments[arguments.length - 1];
+const payload = arguments[0] || {};
+const label = payload.label || '';
+const want = String(payload.value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const fire = (el) => {
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    const C = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+    el.dispatchEvent(new C(type, { bubbles: true, cancelable: true, view: window, button: 0 }));
+  }
+};
+const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const combo = () => document.querySelector('[aria-label="' + label + '"]');
+  let target = null;
+  for (let i = 0; i < 40 && !target; i++) {
+    target = combo();
+    if (!target) await sleep(30);
+  }
+  if (!target) return done(false);
+  for (let round = 0; round < 3; round++) {
+    const opts = () => [...document.querySelectorAll('[role=option]')].filter(vis);
+    if (!opts().length) {
+      fire(target);
+      for (let i = 0; i < 12 && !opts().length; i++) await sleep(30);
+    }
+    const list = opts();
+    const el = list.find((o) => norm(o.innerText) === want)
+      || list.find((o) => norm(o.innerText).startsWith(want))
+      || list.find((o) => norm(o.innerText).includes(want));
+    if (el) { fire(el); await sleep(40); return done(true); }
+    if (list.length) {
+      const cur = combo() || target;
+      if (cur && cur.getAttribute('aria-expanded') === 'true') fire(cur);
+      await sleep(60);
+    }
+  }
+  const left = combo();
+  if (left && left.getAttribute('aria-expanded') === 'true') fire(left);
+  done(false);
+})();
+"""
 
 
 def _combo_value(raw):
@@ -2119,43 +2172,65 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
 
         fast = (confirm_mode or "landed") == "landed"
         confirm_seen = False
+        submit_url = wd.url()
+        submit_body_len = len(read_body(wd))
         for submit_try in range(3):
             if submit_try:
                 log(f"[*] submit did not advance, retrying ({submit_try}/2)")
                 try:
-                    wd.click_visible(SUBMIT_XPATH, using="xpath", timeout=10)
+                    wd.execute(SUBMIT_JS)
                 except Exception:
+                    pass
+            else:
+                settle = time.time() + 2
+                clicked = None
+                while time.time() < settle:
+                    try:
+                        clicked = wd.execute(SUBMIT_JS)
+                    except Exception:
+                        clicked = None
+                    if clicked == "clicked":
+                        break
+                    time.sleep(0.15)
+                if clicked == "disabled":
+                    time.sleep(1.0)
                     try:
                         wd.execute(SUBMIT_JS)
                     except Exception:
                         pass
-            settle = time.time() + (6 if submit_try else 4)
             advanced = False
+            settle = time.time() + 10
             while time.time() < settle:
                 if wd.cookie_dict().get("c_user") or on_confirm_page(wd):
                     advanced = True
                     break
-                if page_error(read_body(wd)):
+                body = read_body(wd)
+                if page_error(body):
                     advanced = True
                     break
-                time.sleep(0.5)
+                if wd.url() != submit_url or len(body) != submit_body_len:
+                    advanced = True
+                    break
+                time.sleep(0.25)
             if advanced:
                 break
         deadline = time.time() + (40 if fast else 75)
         tick = 0
         while time.time() < deadline:
             tick += 1
-            if tick % 20 == 0 and not wd.alive():
+            if tick % 80 == 0 and not wd.alive():
                 raise RuntimeError("browser session died after submit")
-            cookies = wd.cookie_dict()
-            if cookies.get("c_user"):
-                url = wd.url().lower()
-                if "/reg" not in url and "/r.php" not in url:
+            url = wd.url().lower()
+            left_reg = "/reg" not in url and "/r.php" not in url
+            # url() is a cheap Java-side read; only ask the page for cookies
+            # once navigation moved (or periodically as a safety net).
+            if left_reg or tick % 8 == 0:
+                cookies = wd.cookie_dict()
+                if cookies.get("c_user") and left_reg:
                     uid = cookies["c_user"]
                     phase(f"uid {uid} landed")
                     return uid, "created", cookies
-            if tick % 4 == 0:
-                url = wd.url().lower()
+            if tick % 4 == 0 or left_reg:
                 body = read_body(wd)
                 if page_error(body):
                     raise RuntimeError(f"signup rejected: {page_error(body)}")
@@ -2163,7 +2238,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                     confirm_seen = True
                     if not fast:
                         break
-            time.sleep(0.5)
+            time.sleep(0.25)
 
         cookies = wd.cookie_dict()
         url = wd.url().lower()
@@ -2296,12 +2371,14 @@ def make_mailbox(kind, imap_user, imap_pass, imap_host):
         box = IMAPMail(imap_user, imap_pass, imap_host)
         if box.create():
             return box
-    provider = MailTM()
-    try:
-        if provider.create():
-            return provider
-    except Exception as exc:
-        log(f"[!] mailtm failed: {type(exc).__name__}: {exc}")
+    for attempt in range(3):
+        provider = MailTM()
+        try:
+            if provider.create():
+                return provider
+        except Exception as exc:
+            log(f"[!] mailtm failed ({attempt + 1}/3): {type(exc).__name__}: {exc}")
+        time.sleep(1.5 * (attempt + 1))
     return None
 
 
