@@ -17,6 +17,7 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -73,9 +74,12 @@ public class MainActivity extends Activity {
     private TextView keeperStats;
     private View pageCreate;
     private View pageAccounts;
+    private View pageVisible;
     private Button tabCreate;
     private Button tabAccounts;
+    private Button tabVisible;
     private GeckoView engineView;
+    private View lanesView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -107,8 +111,11 @@ public class MainActivity extends Activity {
         keeperStats = findViewById(R.id.keeper_stats);
         pageCreate = findViewById(R.id.page_create);
         pageAccounts = findViewById(R.id.page_accounts);
+        pageVisible = findViewById(R.id.page_visible);
+        lanesView = findViewById(R.id.lanes_view);
         tabCreate = findViewById(R.id.tab_create);
         tabAccounts = findViewById(R.id.tab_accounts);
+        tabVisible = findViewById(R.id.tab_visible);
         engineView = findViewById(R.id.engine_view);
 
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
@@ -124,8 +131,9 @@ public class MainActivity extends Activity {
         });
         storageButton.setOnClickListener(v -> requestStorageAccess());
         checkButton.setOnClickListener(v -> checkUids());
-        tabCreate.setOnClickListener(v -> showTab(true));
-        tabAccounts.setOnClickListener(v -> showTab(false));
+        tabCreate.setOnClickListener(v -> showTab(0));
+        tabAccounts.setOnClickListener(v -> showTab(1));
+        tabVisible.setOnClickListener(v -> showTab(2));
         findViewById(R.id.btn_open_workbook).setOnClickListener(v ->
                 copyToClipboard("accounts.xlsx", AppBridge.workbookPath()));
         findViewById(R.id.btn_folder).setOnClickListener(v ->
@@ -138,6 +146,7 @@ public class MainActivity extends Activity {
         setStatus("Starting the embedded engine ...");
         AppBridge.attach(this);
         ChandBrowser.attach(this, engineView);
+        ChandBrowser.setLaneHost((ViewGroup) lanesView);
         updateStorageUi();
     }
 
@@ -165,18 +174,22 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private void showTab(boolean create) {
-        pageCreate.setVisibility(create ? View.VISIBLE : View.GONE);
-        pageAccounts.setVisibility(create ? View.GONE : View.VISIBLE);
-        tabCreate.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                getColor(create ? R.color.ember : R.color.ink)));
-        tabCreate.setTextColor(getColor(create ? R.color.ink : R.color.bone));
-        tabAccounts.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                getColor(create ? R.color.ink : R.color.ember)));
-        tabAccounts.setTextColor(getColor(create ? R.color.bone : R.color.ink));
-        if (!create) {
+    private void showTab(int page) {
+        pageCreate.setVisibility(page == 0 ? View.VISIBLE : View.GONE);
+        pageAccounts.setVisibility(page == 1 ? View.VISIBLE : View.GONE);
+        pageVisible.setVisibility(page == 2 ? View.VISIBLE : View.GONE);
+        paintTab(tabCreate, page == 0);
+        paintTab(tabAccounts, page == 1);
+        paintTab(tabVisible, page == 2);
+        if (page == 1) {
             refreshKeeperStats();
         }
+    }
+
+    private void paintTab(Button tab, boolean active) {
+        tab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                getColor(active ? R.color.ember : R.color.ink)));
+        tab.setTextColor(getColor(active ? R.color.ink : R.color.bone));
     }
 
     private void refreshKeeperStats() {

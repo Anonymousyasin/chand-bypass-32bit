@@ -632,6 +632,22 @@
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>
+
+        <LinearLayout
+            android:id="@+id/page_visible"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:padding="6dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/lanes_view"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:orientation="vertical" />
+        </LinearLayout>
     </FrameLayout>
 
     <LinearLayout
@@ -663,6 +679,18 @@
             android:layout_weight="1"
             android:backgroundTint="@color/ink"
             android:text="@string/tab_accounts"
+            android:textAllCaps="false"
+            android:textColor="@color/bone"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/tab_visible"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:backgroundTint="@color/ink"
+            android:text="@string/tab_visible"
             android:textAllCaps="false"
             android:textColor="@color/bone"
             android:textSize="13sp" />

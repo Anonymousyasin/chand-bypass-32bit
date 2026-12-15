@@ -4,8 +4,11 @@ import android.app.Activity;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -51,6 +54,8 @@ public final class ChandBrowser {
 
     private static GeckoRuntime runtime;
     private static final Map<String, GeckoView> VIEWS = new ConcurrentHashMap<>();
+    private static final Map<String, LinearLayout> WRAPPERS = new ConcurrentHashMap<>();
+    private static volatile ViewGroup laneGrid;
     private static volatile Activity hostActivity;
     private static volatile ViewGroup laneHost;
     private static volatile WebExtension extension;
@@ -182,6 +187,48 @@ public final class ChandBrowser {
                 AppBridge.log("[!] engine init failed: " + error + "\n");
             }
         });
+    }
+
+    public static void setLaneHost(ViewGroup host) {
+        laneGrid = host;
+        if (host == null) {
+            return;
+        }
+        MAIN.post(() -> {
+            try {
+                for (Map.Entry<String, GeckoView> entry : VIEWS.entrySet()) {
+                    mountLaneView(entry.getKey(), entry.getValue());
+                }
+            } catch (Throwable error) {
+                AppBridge.log("[!] lane host failed: " + error + "\n");
+            }
+        });
+    }
+
+    private static void mountLaneView(String key, GeckoView view) {
+        if (laneGrid == null || view == null || WRAPPERS.containsKey(key)) {
+            return;
+        }
+        ViewParent parent = view.getParent();
+        if (parent instanceof ViewGroup) {
+            ((ViewGroup) parent).removeView(view);
+        }
+        LinearLayout wrapper = new LinearLayout(hostActivity);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        TextView label = new TextView(hostActivity);
+        label.setText(key);
+        label.setTextSize(10);
+        label.setGravity(Gravity.START);
+        wrapper.addView(label, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        view.setAlpha(1f);
+        view.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        wrapper.addView(view);
+        WRAPPERS.put(key, wrapper);
+        laneGrid.addView(wrapper);
     }
 
     private static Lane laneForSession(GeckoSession target) {
@@ -319,10 +366,14 @@ public final class ChandBrowser {
         }
         try {
             GeckoView view = new GeckoView(activity);
-            view.setLayoutParams(new ViewGroup.LayoutParams(8, 8));
-            view.setAlpha(0.01f);
             VIEWS.put(key, view);
-            container.addView(view);
+            if (laneGrid != null) {
+                mountLaneView(key, view);
+            } else {
+                view.setLayoutParams(new ViewGroup.LayoutParams(8, 8));
+                view.setAlpha(0.01f);
+                container.addView(view);
+            }
             return view;
         } catch (Throwable error) {
             AppBridge.log("[!] lane view create failed (" + key + "): " + error + "\n");

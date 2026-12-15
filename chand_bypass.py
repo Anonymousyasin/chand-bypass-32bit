@@ -667,16 +667,16 @@ LAST = ["navaro", "delgado", "moretti", "hayes", "okafor", "silva", "kowalski", 
         "salazar", "tanaka", "vecchio"]
 
 # ------------------------------------------------------------------ util
-_LOG_PREFIX = ""
+_LOG_STATE = threading.local()
 
 
 def set_log_prefix(prefix):
-    global _LOG_PREFIX
-    _LOG_PREFIX = str(prefix or "")
+    _LOG_STATE.prefix = str(prefix or "")
 
 
 def log(message):
-    print((_LOG_PREFIX + str(message)) if _LOG_PREFIX else message, flush=True)
+    prefix = getattr(_LOG_STATE, "prefix", "")
+    print((prefix + str(message)) if prefix else message, flush=True)
 
 
 def random_password(length=14):

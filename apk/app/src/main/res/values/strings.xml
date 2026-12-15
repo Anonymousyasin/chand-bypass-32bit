@@ -40,5 +40,6 @@
     <string name="keeper_subtitle">Check every uid from a workbook against Facebook, and keep the record in one place.</string>
     <string name="keeper_actions">WORKBOOK</string>
     <string name="tab_create">Create</string>
+    <string name="tab_visible">visible</string>
     <string name="tab_accounts">Accounts</string>
 </resources>
