@@ -217,9 +217,6 @@ DEFAULT_CONFIG = {
     "xlsx_path": "exports/accounts.xlsx",
     "xlsx_path_facebook": "exports/facebook_accounts.xlsx",
     "xlsx_path_instagram": "exports/instagram_accounts.xlsx",
-    "xlsx_path_facebook_cookies": "exports/facebook_cookies.xlsx",
-    "create_page": False,
-    "page_category": "Digital creator",
     "profile_picture": False,
     "pfp_dir": "profiles/pfp",
     "twofa_enroll": False,
@@ -242,12 +239,6 @@ def platform_xlsx_path(cfg=None, platform="facebook"):
     cfg = cfg or {}
     key = xlsx_key(platform)
     return (str(cfg.get(key) or cfg.get("xlsx_path") or DEFAULT_CONFIG[key]))
-
-
-def cookie_xlsx_path(cfg=None):
-    cfg = cfg or {}
-    return str(cfg.get("xlsx_path_facebook_cookies")
-               or DEFAULT_CONFIG["xlsx_path_facebook_cookies"])
 
 
 def ensure_workbooks(cfg=None):
@@ -370,15 +361,11 @@ def session_dead(exc):
 # ------------------------------------------------------------------ xlsx
 # Exactly four columns, always.
 XLSX_HEADER = ("uid", "pass", "2fa", "cookies")
-XLSX_PAGE_HEADER = ("uid", "pass", "2fa", "page link", "page name")
-XLSX_COOKIE_HEADER = ("uid", "cookies")
 XLSX_ALIASES = {
     "uid": "uid", "id": "uid", "user id": "uid", "userid": "uid",
     "pass": "pass", "password": "pass",
     "2fa": "2fa", "2fa key": "2fa", "totp": "2fa", "secret": "2fa",
     "cookies": "cookies", "cookie": "cookies", "cookie header": "cookies",
-    "page link": "page link", "page url": "page link", "page": "page link",
-    "page name": "page name", "pagename": "page name",
 }
 XLSX_SHEET = "xl/worksheets/sheet1.xml"
 _XLSX_LOCK = threading.RLock()
@@ -402,10 +389,8 @@ def _xrow(index, values):
 def _xsheet(rows):
     body = "".join(_xrow(index + 1, row) for index, row in enumerate(rows))
     header = [str(value).strip().lower() for value in rows[0]] if rows else []
-    widths = [20, 22, 34, 10, 120]
-    if len(header) >= 5 and header[3] == "page link":
-        widths = [20, 22, 34, 70, 40]
-    elif header[:2] == ["uid", "cookies"]:
+    widths = [20, 22, 34, 120]
+    if header[:2] == ["uid", "cookies"]:
         widths = [20, 120]
     cols = "".join(
         f'<col min="{index + 1}" max="{index + 1}" width="{width}" customWidth="1"/>'
@@ -514,7 +499,7 @@ def xlsx_reseat(rows, header):
 
 
 def xlsx_append(path, account, password, cookie_header, twofa_secret="",
-                header=XLSX_HEADER, page_link="", page_name=""):
+                header=XLSX_HEADER):
     account = str(account or "").strip()
     if not account:
         return False
@@ -527,29 +512,9 @@ def xlsx_append(path, account, password, cookie_header, twofa_secret="",
             rows = [list(header)]
         if any(row and str(row[0]).strip() == account for row in rows[1:]):
             return False
-        values = [account, str(password or ""), str(twofa_secret or "")]
-        if header == XLSX_PAGE_HEADER:
-            values.extend([str(page_link or ""), str(page_name or "")])
-        else:
-            values.append(str(cookie_header or ""))
+        values = [account, str(password or ""), str(twofa_secret or ""),
+                  str(cookie_header or "")]
         rows.append(values)
-        xlsx_write(path, rows)
-        return True
-
-
-def xlsx_append_cookie(path, uid, cookie_header):
-    uid = str(uid or "").strip()
-    if not uid:
-        return False
-    with _XLSX_LOCK:
-        rows = xlsx_read(path)
-        if rows:
-            rows = xlsx_strict(rows, XLSX_COOKIE_HEADER)
-        else:
-            rows = [list(XLSX_COOKIE_HEADER)]
-        if any(row and str(row[0]).strip() == uid for row in rows[1:]):
-            return False
-        rows.append([uid, str(cookie_header or "")])
         xlsx_write(path, rows)
         return True
 
@@ -570,8 +535,6 @@ def xlsx_merge(target, sources, dedupe=True):
         "password": ("password", "pass"),
         "2fa": ("2fa", "2fa key", "totp", "secret"),
         "cookies": ("cookies", "cookie", "cookie header"),
-        "page link": ("page link", "page url", "page"),
-        "page name": ("page name", "pagename"),
     }
     for source in sources:
         rows = xlsx_read(source)
@@ -580,7 +543,7 @@ def xlsx_merge(target, sources, dedupe=True):
         used.append(source)
         header = [str(value).strip().lower() for value in rows[0]]
         if out_header is None:
-            out_header = XLSX_PAGE_HEADER if "page link" in header else XLSX_HEADER
+            out_header = XLSX_HEADER
         keys = []
         for canonical in out_header:
             found = next((header.index(alias) for alias in aliases.get(canonical, (canonical,))
@@ -828,66 +791,6 @@ def pick_identity():
         "day": random.randint(1, 28),
         "year": random.randint(1988, 2004),
     }
-
-
-PAGE_ADJECTIVES = (
-    "Amber", "Aster", "Atlas", "Aurora", "Brisk", "Cedar", "Cinder", "Clover",
-    "Copper", "Coral", "Drift", "Ember", "Fable", "Fern", "Flint", "Golden",
-    "Harbor", "Hazel", "Indigo", "Ivory", "Juniper", "Lumen", "Maple", "Meadow",
-    "Mellow", "Moss", "North", "Olive", "Opal", "Pebble", "Quiet", "Raven",
-    "Rust", "Sable", "Saffron", "Sage", "Silver", "Slate", "Solar", "Sparrow",
-    "Summit", "Thistle", "Timber", "Velvet", "Willow", "Wren",
-)
-PAGE_NOUNS = (
-    "Acorn", "Almanac", "Arbor", "Attic", "Beacon", "Bloom", "Bough", "Breeze",
-    "Cabin", "Canvas", "Cavern", "Compass", "Cottage", "Current", "Dawn",
-    "Delta", "Dune", "Echo", "Field", "Fjord", "Forge", "Garden", "Grove",
-    "Hollow", "Harbor", "Hearth", "Junction", "Lantern", "Ledge", "Loom",
-    "Meadow", "Mill", "Mist", "Nest", "Orbit", "Parcel", "Path", "Pine",
-    "Prairie", "Quarry", "Reef", "Ridge", "River", "Roost", "Signal", "Spark",
-    "Stone", "Studio", "Thicket", "Trail", "Valley", "Vista", "Wharf", "Wick",
-)
-PAGE_SUFFIXES = ("Studio", "Works", "Co", "House", "Notes", "Daily", "Lab", "Corner")
-
-
-_PAGE_NAME_LOCK = threading.Lock()
-_PAGE_NAME_RESERVED = set()
-
-
-def reset_page_name_reservations():
-    with _PAGE_NAME_LOCK:
-        _PAGE_NAME_RESERVED.clear()
-
-
-def claim_page_name(cfg=None):
-    """Pick a name no other lane has claimed or written to the workbook yet."""
-    with _PAGE_NAME_LOCK:
-        with _XLSX_LOCK:
-            taken = set(str(value).strip().lower()
-                        for value in taken_page_names(cfg) if str(value).strip())
-        taken |= _PAGE_NAME_RESERVED
-        name = random_page_name(taken)
-        _PAGE_NAME_RESERVED.add(name.strip().lower())
-        return name
-
-
-def random_page_name(taken=None):
-    taken = {str(value).strip().lower() for value in (taken or []) if str(value).strip()}
-    for _ in range(240):
-        style = random.randint(0, 3)
-        first = random.choice(PAGE_ADJECTIVES)
-        second = random.choice(PAGE_NOUNS)
-        if style == 0:
-            name = f"{first} {second}"
-        elif style == 1:
-            name = f"{second} {random.choice(PAGE_SUFFIXES)}"
-        elif style == 2:
-            name = f"{first} {second} {random.randint(10, 99)}"
-        else:
-            name = f"{first}{random.choice(('line', 'leaf', 'crest', 'field', 'point'))}"
-        if name.lower() not in taken:
-            return name
-    return f"Page {random.randint(100000, 999999)}"
 
 
 def http_json(method, url, body=None, headers=None, timeout=20):
@@ -2455,284 +2358,8 @@ def page_error(body):
     return ""
 
 
-PAGE_VIS_JS = r"""
-const vis = (el) => {
-  if (!el) return false;
-  const box = el.getBoundingClientRect();
-  const style = getComputedStyle(el);
-  return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-};
-"""
-
-PAGE_FILL_NAME_JS = PAGE_VIS_JS + r"""
-const value = String(arguments[0] || '');
-const selectors = [
-  'input[name="name"]', 'input[name="page_name"]', 'input[name="pageName"]',
-  'input[aria-label*="page name" i]', 'input[placeholder*="page name" i]'
-];
-let field = null;
-for (const selector of selectors) {
-  const found = Array.from(document.querySelectorAll(selector)).find(vis);
-  if (found) { field = found; break; }
-}
-if (!field) {
-  const fields = Array.from(document.querySelectorAll('input[type=text], input:not([type]), textarea')).filter(vis);
-  field = fields.find((item) => !/search|email|pass|phone|code/i.test(
-    [item.name, item.id, item.placeholder, item.getAttribute('aria-label')].join(' ')));
-}
-if (!field) return 'no-input';
-field.focus();
-const proto = field.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-Object.getOwnPropertyDescriptor(proto, 'value').set.call(field, value);
-field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-field.dispatchEvent(new Event('change', { bubbles: true }));
-field.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
-return 'filled';
-"""
-
-PAGE_CATEGORY_JS = PAGE_VIS_JS + r"""
-const value = String(arguments[0] || '');
-const selects = Array.from(document.querySelectorAll('select')).filter(vis);
-if (selects.length) {
-  const select = selects[0];
-  const options = Array.from(select.options).filter((option) =>
-    option.value && !/select|choose|category/i.test(option.text));
-  const first = value.split(' ')[0];
-  const hit = options.find((option) => new RegExp(first, 'i').test(option.text)) || options[0];
-  if (hit) {
-    select.value = hit.value;
-    select.dispatchEvent(new Event('input', { bubbles: true }));
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-    return 'select:' + hit.text;
-  }
-}
-const combos = Array.from(document.querySelectorAll('[role=combobox], [aria-haspopup=listbox]')).filter(vis);
-let combo = combos.find((item) => /categor/i.test(
-  [item.innerText, item.getAttribute('aria-label'), item.getAttribute('placeholder')].join(' '))) || combos[0];
-if (!combo) {
-  const trigger = Array.from(document.querySelectorAll('label, div, span, button')).filter(vis)
-    .find((item) => /^categor(y|ies)/i.test((item.innerText || '').trim()));
-  if (trigger) { trigger.click(); return 'trigger'; }
-  return 'none';
-}
-combo.click();
-const input = combo.tagName === 'INPUT' ? combo : combo.querySelector('input');
-if (input) {
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
-  input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-  input.dispatchEvent(new Event('change', { bubbles: true }));
-}
-return 'combo';
-"""
-
-PAGE_OPTION_JS = PAGE_VIS_JS + r"""
-const value = String(arguments[0] || '');
-const items = Array.from(document.querySelectorAll('[role=option], [role=menuitem], li'))
-  .filter(vis).filter((item) => (item.innerText || '').trim());
-const first = value.split(' ')[0];
-let hit = items.find((item) => new RegExp(first, 'i').test(item.innerText));
-if (!hit) hit = items.find((item) => !/search|create page|log in|sign up/i.test(item.innerText));
-if (hit) { hit.click(); return hit.innerText.trim().slice(0, 80); }
-return '';
-"""
-
-PAGE_CREATE_JS = PAGE_VIS_JS + r"""
-const controls = Array.from(document.querySelectorAll('button, [role=button], input[type=submit]')).filter(vis);
-const labels = ['create page', 'create', 'next', 'continue', 'done', 'publish', 'save'];
-for (const want of labels) {
-  const hit = controls.find((item) =>
-    ((item.innerText || item.value || '').trim().toLowerCase() === want) && !item.disabled);
-  if (hit) { hit.click(); return want; }
-}
-const fallback = controls.find((item) =>
-  /create page|create/i.test((item.innerText || item.value || '').trim()) &&
-  !/page name|categor/i.test(item.innerText || '') && !item.disabled);
-if (fallback) { fallback.click(); return (fallback.innerText || '').trim(); }
-return '';
-"""
-
-PAGE_STATE_JS = PAGE_VIS_JS + r"""
-return JSON.stringify({
-  url: location.href,
-  title: document.title || '',
-  text: (document.body ? document.body.innerText : '').slice(0, 6000),
-  links: Array.from(document.querySelectorAll('a[href]')).map((a) => a.href)
-    .filter((href) => /facebook\.com/i.test(href)).slice(0, 400)
-});
-"""
-
-PAGE_SKIP_JS = PAGE_VIS_JS + r"""
-const dialogs = Array.from(document.querySelectorAll('[role=dialog]')).filter(vis);
-for (const dialog of dialogs) {
-  const buttons = Array.from(dialog.querySelectorAll('button, [role=button]')).filter(vis);
-  const button = buttons.find((item) =>
-    /not now|skip|later|close|cancel|maybe later|got it/i.test((item.innerText || '').trim()));
-  if (button) { button.click(); return (button.innerText || '').trim(); }
-}
-return '';
-"""
-
-
-def taken_page_names(cfg=None):
-    rows = xlsx_read(asset_path(platform_xlsx_path(cfg, "facebook")))
-    if not rows:
-        return []
-    header = [XLSX_ALIASES.get(str(value).strip().lower(), "") for value in rows[0]]
-    if "page name" not in header:
-        return []
-    index = header.index("page name")
-    return [str(row[index]).strip() for row in rows[1:]
-            if index < len(row) and str(row[index]).strip()]
-
-
-def page_link_from_state(state):
-    url = str(state.get("url") or "")
-    links = [str(link) for link in (state.get("links") or [])]
-    text = str(state.get("text") or "").lower()
-    blocked = ("/pages/create", "/login", "/checkpoint", "/recover", "/help/",
-               "/policies/", "/privacy/", "/terms", "/legal", "/ads/", "/business/",
-               "/settings", "/messages", "/notifications", "/marketplace", "/watch",
-               "/groups", "/friends", "/events", "/bookmarks", "/saved", "/memories",
-               "/search", "/directory", "/gaming", "/fundraisers", "/reels")
-    skip_roots = {"pages", "home.php", "about", "privacy", "help", "policies", "legal"}
-    for candidate in [url] + links:
-        clean = candidate.split("?")[0].rstrip("/")
-        if "facebook.com" not in clean:
-            continue
-        if any(part in clean.lower() for part in blocked):
-            continue
-        if clean.endswith("facebook.com"):
-            continue
-        path = clean.split("facebook.com", 1)[-1].strip("/")
-        root = path.split("/")[0].lower() if path else ""
-        if root in skip_roots:
-            continue
-        if ("/pages/" in clean or "profile.php" in clean or "/people/" in clean
-                or re.search(r"\d{6,}", path) or "-" in path):
-            return candidate
-    if "page is ready" in text or "your page is live" in text or "page created" in text:
-        return url
-    return ""
-
-
-PAGE_DEBUG_JS = PAGE_VIS_JS + r"""
-const attr = (el, n) => el.getAttribute(n) || '';
-return {
-  url: location.href,
-  title: document.title || '',
-  text: (document.body ? document.body.innerText : '').slice(0, 800),
-  inputs: Array.from(document.querySelectorAll('input, textarea, select')).filter(vis).map((el) => ({
-    tag: el.tagName.toLowerCase(), type: attr(el, 'type'), name: attr(el, 'name'), id: el.id,
-    aria: attr(el, 'aria-label'), placeholder: attr(el, 'placeholder')
-  })).slice(0, 20),
-  buttons: Array.from(document.querySelectorAll('button, [role=button], a[role=button]'))
-    .filter(vis).map((el) => (el.innerText || '').trim()).filter(Boolean).slice(0, 20)
-};
-"""
-
-
-def create_page(wd, page_name, category="Digital creator", confirm_callback=None):
-    name = str(page_name or "").strip()
-    if not name:
-        return "", ""
-    category = str(category or "Digital creator").strip() or "Digital creator"
-    sources = ("https://www.facebook.com/pages/create/",
-               "https://m.facebook.com/pages/create/",
-               "https://www.facebook.com/pages/creation/")
-    for source in sources:
-        try:
-            log(f"[*] page: opening {source.split('//')[-1]}")
-            wd.nav(source)
-        except Exception as exc:
-            log(f"[!] page: nav failed {type(exc).__name__}: {str(exc)[:120]}")
-            continue
-        try:
-            if on_confirm_page(wd) and confirm_callback:
-                log("[*] page: email confirmation required first")
-                if confirm_callback():
-                    wd.nav(source)
-        except Exception as exc:
-            log(f"[!] page: confirm step failed {type(exc).__name__}: {str(exc)[:120]}")
-        try:
-            dbg = wd.execute(PAGE_DEBUG_JS) or {}
-            log(f"[*] page: url {str(dbg.get('url'))[:110]}")
-            log(f"[*] page: text {str(dbg.get('text'))[:280]!r}")
-            log(f"[*] page: inputs {str(dbg.get('inputs'))[:400]}")
-            log(f"[*] page: buttons {str(dbg.get('buttons'))[:240]}")
-            if "checkpoint" in str(dbg.get("url", "")).lower():
-                log("[!] page: checkpoint - account restricted, skipping page")
-                continue
-        except Exception as exc:
-            log(f"[!] page: debug failed {type(exc).__name__}: {str(exc)[:120]}")
-        filled = False
-        deadline = time.time() + 40
-        while time.time() < deadline:
-            try:
-                if wd.execute(PAGE_FILL_NAME_JS, [name]) == "filled":
-                    filled = True
-                    break
-            except Exception:
-                pass
-            time.sleep(1)
-        if not filled:
-            log("[!] page: name field never rendered")
-            continue
-        log(field("page name", name))
-        time.sleep(1)
-        try:
-            picked = wd.execute(PAGE_CATEGORY_JS, [category])
-            log(field("page category", str(picked or "default")))
-        except Exception:
-            pass
-        time.sleep(1.5)
-        try:
-            option = wd.execute(PAGE_OPTION_JS, [category])
-            if option:
-                log(field("page category", str(option)[:60]))
-        except Exception:
-            pass
-        time.sleep(1)
-        try:
-            clicked = wd.execute(PAGE_CREATE_JS)
-        except Exception as exc:
-            log(f"[!] page: create click failed {type(exc).__name__}: {str(exc)[:120]}")
-            continue
-        if not clicked:
-            log("[!] page: no create button found")
-            continue
-        log(f"[*] page: submit {clicked}")
-        for _ in range(50):
-            try:
-                skip = wd.execute(PAGE_SKIP_JS)
-                if skip:
-                    log(f"[*] page: dismissed {skip}")
-            except Exception:
-                pass
-            try:
-                raw = wd.execute(PAGE_STATE_JS)
-                state = json.loads(raw) if raw else {}
-            except Exception:
-                state = {}
-            url = str(state.get("url") or "")
-            body = str(state.get("text") or "")
-            lower = (url + " " + body).lower()
-            if "checkpoint" in lower or "confirm your identity" in lower:
-                raise RuntimeError("page creation hit a checkpoint")
-            if "you're temporarily blocked" in lower or "temporarily blocked" in lower:
-                raise RuntimeError("page creation blocked")
-            link = page_link_from_state(state)
-            if link:
-                log(f"[+] page ready {link[:110]}")
-                return link, name
-            time.sleep(1)
-        log("[!] page: created but link not captured")
-        return "", name
-    return "", ""
-
-
 def register_account(mailbox, password, first, last, sex, dob, interactive=True, otp_timeout=240,
-                     confirm_mode="landed", engine="auto", lane="fb0", create_page_mode=False,
-                     page_name="", page_category="Digital creator"):
+                     confirm_mode="landed", engine="auto", lane="fb0"):
     proc = handle = wd = None
     uid = ""
     temp_profile = ""
@@ -2743,33 +2370,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         log(f"[*] {label} {time.time() - t0:.1f}s")
 
     def finish(uid_value, status_value, cookie_map):
-        page_url = ""
-        made_name = ""
-        if create_page_mode and uid_value and status_value in ("created", "confirmed", "unconfirmed"):
-            log("[*] page mode: creating a page for this account")
-            try:
-                wd.nav("https://www.facebook.com/")
-                time.sleep(12)
-            except Exception:
-                pass
-
-            def ensure_confirmed():
-                try:
-                    new_uid, new_status = complete_confirmation(
-                        wd, mailbox, otp_timeout, interactive)
-                    if new_uid and new_status == "confirmed":
-                        return True
-                except Exception as exc:
-                    log(f"[!] page: confirm failed {type(exc).__name__}: {str(exc)[:160]}")
-                return bool(wd.cookie_dict().get("c_user") and not on_confirm_page(wd))
-
-            try:
-                page_url, made_name = create_page(
-                    wd, page_name, page_category, confirm_callback=ensure_confirmed)
-            except Exception as exc:
-                log(f"[!] page mode: {type(exc).__name__}: {str(exc)[:160]}")
-                page_url, made_name = "", ""
-        return uid_value, status_value, cookie_map, page_url, made_name
+        return uid_value, status_value, cookie_map
 
     try:
         log(f"[*] engine {engine}")
@@ -3535,7 +3136,7 @@ def show_account(record):
     log(f"  {paint(f'{status:<12}', status_style(status))} "
         f"{paint(str(record.get('email') or record.get('username') or '?'), Palette.BONE)}")
     for key in ("uid", "username", "url", "fb pass", "ig pass", "2fa key", "2fa code",
-                "page name", "page link", "cookie", "xlsx", "cookie xlsx"):
+                "cookie", "xlsx"):
         value = record.get(key)
         if value:
             log(field(key, str(value)))
@@ -3543,9 +3144,8 @@ def show_account(record):
 
 
 def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
-                 platform="facebook", username="", page_link="", page_name=""):
+                 platform="facebook", username=""):
     cfg = cfg or {}
-    page_mode = platform == "facebook" and bool(cfg.get("create_page"))
     if isinstance(cookies, dict):
         cookie_list = [
             {"name": name, "value": value}
@@ -3573,10 +3173,6 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
     }
     if username:
         record["username"] = username
-    if page_name:
-        record["page name"] = page_name
-    if page_link:
-        record["page link"] = page_link
     if uid:
         if platform == "facebook" and cfg.get("twofa_enroll"):
             secret = generate_secret()
@@ -3584,24 +3180,13 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
             record["2fa code"] = totp(secret)
         if cfg.get("xlsx", True):
             target = asset_path(platform_xlsx_path(cfg, platform))
-            layout = XLSX_PAGE_HEADER if page_mode else XLSX_HEADER
             try:
                 written = xlsx_append(target, uid, password, header,
-                                      record.get("2fa key", ""), layout,
-                                      page_link=page_link, page_name=page_name)
+                                      record.get("2fa key", ""), XLSX_HEADER)
                 record["xlsx"] = target if written else f"{target} (duplicate)"
             except Exception as exc:
                 record["xlsx"] = f"failed: {type(exc).__name__}: {exc}"
                 log(f"[!] xlsx append failed: {type(exc).__name__}: {exc}")
-            if page_mode:
-                cookie_target = asset_path(cookie_xlsx_path(cfg))
-                try:
-                    wrote_cookie = xlsx_append_cookie(cookie_target, uid, header)
-                    record["cookie xlsx"] = (cookie_target if wrote_cookie
-                                             else f"{cookie_target} (duplicate)")
-                except Exception as exc:
-                    record["cookie xlsx"] = f"failed: {type(exc).__name__}: {exc}"
-                    log(f"[!] cookie xlsx append failed: {type(exc).__name__}: {exc}")
         if platform == "instagram":
             record["url"] = f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/"
         else:
@@ -3756,9 +3341,6 @@ def view_accounts():
                     print(field("url", f"https://www.facebook.com/profile.php?id={uid}"))
             print(field("pass", rec.get("pass", "-")))
             print(field("2fa", rec.get("2fa", "-")))
-            if rec.get("page name") or rec.get("page link"):
-                print(field("page", rec.get("page name", "-")))
-                print(field("page link", rec.get("page link", "-")))
             print(field("cookies", rec.get("cookies", "-")))
         if len(rows) > 8:
             print(f"\n  {paint(f'... showing last 8 of {len(rows)}', Palette.DIM, Palette.MUTED)}")
@@ -3777,7 +3359,7 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
         }
     retries = max(1, int(cfg.get("reuse_attempts", 2)))
     cap = max(target * retries + 2, target)
-    attempts = made = confirmed = created = misses = pages = 0
+    attempts = made = confirmed = created = misses = 0
     errors = []
 
     def new_mailbox():
@@ -3829,8 +3411,6 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
         uid = ""
         status = "failed"
         cookies = {}
-        page_link = ""
-        page_name = ""
         for try_index in range(retries):
             if made >= target or attempts >= cap:
                 break
@@ -3843,17 +3423,13 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
             log(field("password", password))
             if try_index:
                 log(f"  {paint('retry', Palette.SAND)} clean session, same inbox")
-            page_name = claim_page_name(cfg) if cfg.get("create_page") else ""
             try:
-                uid, status, cookies, page_link, page_name = register_account(
+                uid, status, cookies = register_account(
                     box, password, first, last, sex, dob,
                     interactive=sys.stdin.isatty(),
                     otp_timeout=int(cfg.get("otp_timeout", 240)),
                     confirm_mode=cfg.get("confirm_mode", "landed"),
                     engine=cfg.get("engine", "auto"), lane=lane,
-                    create_page_mode=bool(cfg.get("create_page")),
-                    page_name=page_name,
-                    page_category=str(cfg.get("page_category") or "Digital creator"),
                 )
             except KeyboardInterrupt:
                 log(f"\n  {paint('interrupted', Palette.MUTED)}")
@@ -3861,22 +3437,18 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
                 break
             except Exception as exc:
                 uid, status, cookies = "", "failed", {}
-                page_link, page_name = "", ""
                 errors.append(f"attempt {attempts}: {type(exc).__name__}: {exc}")
                 log(f"  {paint('error', Palette.CLAY)} "
                     f"{paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
             if uid:
                 break
-        status = save_account(box, password, first, last, uid, status, cookies, cfg,
-                              page_link=page_link, page_name=page_name)
+        status = save_account(box, password, first, last, uid, status, cookies, cfg)
         if uid:
             made += 1
             if status == "confirmed":
                 confirmed += 1
             if status == "created":
                 created += 1
-            if page_link:
-                pages += 1
             misses = 0
             log(f"  {paint(f'[{made}/{target}]', Palette.MOSS)} landed "
                 f"{paint(uid, Palette.BONE)}")
@@ -3898,7 +3470,6 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
         "made": made,
         "confirmed": confirmed,
         "created": created,
-        "pages": pages,
         "target": target,
         "attempts": attempts,
         "seconds": elapsed,
@@ -3921,7 +3492,6 @@ def quick_create_multi(cfg, target, shared_password="", platform="facebook", ins
     target = max(0, int(target))
     instances = max(1, min(6, int(instances or 1)))
     active = min(instances, target) if target else 0
-    reset_page_name_reservations()
     if active <= 1:
         if platform == "instagram":
             result = quick_create_instagram(cfg, target, shared_password, lane="fb0")
@@ -3952,7 +3522,7 @@ def quick_create_multi(cfg, target, shared_password="", platform="facebook", ins
             except Exception as exc:
                 results.append({
                     "platform": platform, "made": 0, "confirmed": 0, "created": 0,
-                    "pages": 0, "target": 0, "attempts": 0, "seconds": 1,
+                    "target": 0, "attempts": 0, "seconds": 1,
                     "per_minute": 0,
                     "errors": ["lane crashed: %s: %s" % (type(exc).__name__, exc)],
                 })
@@ -3964,7 +3534,6 @@ def quick_create_multi(cfg, target, shared_password="", platform="facebook", ins
         "made": made,
         "confirmed": sum(int(item.get("confirmed") or 0) for item in results),
         "created": sum(int(item.get("created") or 0) for item in results),
-        "pages": sum(int(item.get("pages") or 0) for item in results),
         "target": target,
         "attempts": sum(int(item.get("attempts") or 0) for item in results),
         "seconds": elapsed,
@@ -3998,9 +3567,6 @@ def auto_create(cfg):
         f"{paint(str(lanes) + ' lane(s)', Palette.MOSS)} · "
         f"{paint(platform_xlsx_path(cfg, 'facebook'), Palette.MUTED)}"
     )
-    if cfg.get("create_page"):
-        print(f"  {paint('page mode', Palette.MOSS)} page per account · cookies -> "
-              f"{paint(cookie_xlsx_path(cfg), Palette.MUTED)}")
     result = quick_create_multi(cfg, target, shared_password, "facebook", lanes)
     print()
     print(rule())
@@ -4238,9 +3804,6 @@ def settings(cfg):
         print(field("facebook xlsx", asset_path(platform_xlsx_path(cfg, "facebook"))))
         print(field("instagram xlsx", asset_path(platform_xlsx_path(cfg, "instagram"))))
         print(field("2fa secret gen", "on" if cfg.get("twofa_enroll") else "off"))
-        print(field("page mode", "on" if cfg.get("create_page") else "off"))
-        print(field("page xlsx", asset_path(platform_xlsx_path(cfg, "facebook"))))
-        print(field("page cookies", asset_path(cookie_xlsx_path(cfg))))
         print(field("output", FOLDER_PATH))
         print(field("chrome", CHROME_BIN))
         print(field("driver", CHROMEDRIVER_PATH))
@@ -4258,8 +3821,6 @@ def settings(cfg):
         print(f"  {paint('7', Palette.CLAY)}  change facebook xlsx path")
         print(f"  {paint('8', Palette.CLAY)}  change instagram xlsx path")
         print(f"  {paint('9', Palette.CLAY)}  toggle 2fa enrollment")
-        print(f"  {paint('g', Palette.CLAY)}  toggle page mode (facebook only)")
-        print(f"  {paint('k', Palette.CLAY)}  change page cookie xlsx path")
         print(f"  {paint('c', Palette.CLAY)}  toggle confirm mode (landed / email otp)")
         print(f"  {paint('e', Palette.CLAY)}  cycle engine (auto / chrome / firefox)")
         print(f"  {paint('p', Palette.CLAY)}  clear chrome profile")
@@ -4308,13 +3869,6 @@ def settings(cfg):
         elif pick == "9":
             cfg["twofa_enroll"] = not bool(cfg.get("twofa_enroll"))
             print(f"  2fa enroll -> {paint('on' if cfg['twofa_enroll'] else 'off', Palette.BONE)}")
-        elif pick in ("g", "G"):
-            cfg["create_page"] = not bool(cfg.get("create_page"))
-            label = "on (uid · pass · 2fa · page link · page name)" if cfg["create_page"] else "off (uid · pass · 2fa · cookies)"
-            print(f"  page mode -> {paint(label, Palette.BONE)}")
-        elif pick in ("k", "K"):
-            cfg["xlsx_path_facebook_cookies"] = ask(
-                "page cookie xlsx path", cookie_xlsx_path(cfg))
         elif pick in ("c", "C"):
             cfg["confirm_mode"] = "email" if cfg.get("confirm_mode", "landed") == "landed" else "landed"
             label = "landed (fast)" if cfg["confirm_mode"] == "landed" else "email otp"
@@ -4355,8 +3909,6 @@ def menu():
         print(rule())
         print(field("accounts", f"{total} total · {confirmed} verified · {created} landed · {unconfirmed} pending · {failed} failed"))
         print(field("facebook xlsx", f"{xlsx_count(asset_path(platform_xlsx_path(cfg, 'facebook')))} rows · {asset_path(platform_xlsx_path(cfg, 'facebook'))}"))
-        if cfg.get("create_page"):
-            print(field("page mode", f"on · page link + name · cookies -> {asset_path(cookie_xlsx_path(cfg))}"))
         print(field("instagram xlsx", f"{xlsx_count(asset_path(platform_xlsx_path(cfg, 'instagram')))} rows · {asset_path(platform_xlsx_path(cfg, 'instagram'))}"))
         print(field("mail", str(cfg.get("mail", "auto"))))
         print(field("instances", "%s lane(s)" % max(1, min(6, int(cfg.get("instances", 1) or 1)))))
@@ -4435,9 +3987,6 @@ def cli_main(argv=None):
     parser.add_argument("--no-xlsx", dest="xlsx", action="store_false", help="skip xlsx append")
     parser.add_argument("--xlsx-path", default="", help="workbook path for the selected platform")
     parser.add_argument("--2fa", dest="twofa", action="store_true", help="generate a 2fa secret per account")
-    parser.add_argument("--page", dest="page", action="store_true", default=None,
-                        help="also create a facebook page per account")
-    parser.add_argument("--no-page", dest="page", action="store_false", help="skip page creation")
     parser.add_argument("--instances", type=int, default=0,
                         help="parallel lanes, 1-6 (0 = use config)")
     args = parser.parse_args(argv)
@@ -4449,8 +3998,6 @@ def cli_main(argv=None):
         cfg[xlsx_key(args.platform)] = args.xlsx_path
     if args.twofa:
         cfg["twofa_enroll"] = True
-    if args.page is not None and args.platform == "facebook":
-        cfg["create_page"] = args.page
     if args.confirm_mode:
         cfg["confirm_mode"] = args.confirm_mode
     if args.engine:
@@ -4490,9 +4037,6 @@ def cli_main(argv=None):
         hint = "pkg install chromium chromedriver"
     log(f"[*] mail: {cfg.get('mail', 'auto')}" + (f" ({args.imap_user})" if args.imap_user else ""))
     log(f"[*] target: {count} account(s), {lanes} lane(s)")
-    if cfg.get("create_page"):
-        log(f"[*] page mode: on · {asset_path(platform_xlsx_path(cfg, 'facebook'))}")
-        log(f"[*] cookies: {asset_path(cookie_xlsx_path(cfg))}")
     for label, binary in check:
         if not os.access(binary, os.X_OK):
             log(f"[!] {label} missing/not executable: {binary}")
@@ -4505,7 +4049,6 @@ def cli_main(argv=None):
         log(f"[*] records in {FOLDER_PATH}")
         return
 
-    reset_page_name_reservations()
     made = 0
     for index in range(1, count + 1):
         log(f"\n[{index}/{count}] account")
@@ -4518,18 +4061,13 @@ def cli_main(argv=None):
             first, last, sex, dob = pick_identity()
             password = args.password or random_password()
             log(f"[*] name {first} {last}  password {password}")
-            page_name = claim_page_name(cfg) if cfg.get("create_page") else ""
-            uid, status, cookies, page_link, page_name = register_account(
+            uid, status, cookies = register_account(
                 mailbox, password, first, last, sex, dob,
                 interactive=sys.stdin.isatty(), otp_timeout=args.otp_timeout,
                 confirm_mode=cfg.get("confirm_mode", "landed"),
                 engine=cfg.get("engine", "auto"),
-                create_page_mode=bool(cfg.get("create_page")),
-                page_name=page_name,
-                page_category=str(cfg.get("page_category") or "Digital creator"),
             )
-            status = save_account(mailbox, password, first, last, uid, status, cookies, cfg,
-                                  page_link=page_link, page_name=page_name)
+            status = save_account(mailbox, password, first, last, uid, status, cookies, cfg)
             if uid:
                 made += 1
             else:

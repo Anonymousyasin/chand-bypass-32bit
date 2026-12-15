@@ -29,9 +29,7 @@
     <string name="open_folder">Copy AUTO_CREATE_CHAND path</string>
     <string name="open_workbook">Copy workbook paths</string>
     <string name="source">Source and docs on GitHub</string>
-    <string name="footnote">Two workbooks: facebook_accounts.xlsx and instagram_accounts.xlsx. Page mode turns Facebook rows into uid, pass, 2fa, page link, page name and keeps cookies in facebook_cookies.xlsx. Mail provider: mail.tm.</string>
-    <string name="page_mode">PAGE MODE</string>
-    <string name="page_mode_hint">Facebook only. Each new account also creates a page. Rows become uid · pass · 2fa · page link · page name, and cookies move to facebook_cookies.xlsx.</string>
+    <string name="footnote">Two workbooks: facebook_accounts.xlsx and instagram_accounts.xlsx. Mail provider: auto pool (guerrillamail, mail.tm, inboxes.com).</string>
     <string name="detail_empty">No account yet.</string>
     <string name="checker_label">LIVE CHECKER</string>
     <string name="checker_hint">/sdcard/AUTO_CREATE_CHAND/exports/facebook_accounts.xlsx</string>

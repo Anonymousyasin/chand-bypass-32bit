@@ -109,14 +109,13 @@ def _load_core():
     return importlib.import_module("chand_bypass")
 
 
-def run(count=1, password="", platform="facebook", create_page=False, instances=1):
+def run(count=1, password="", platform="facebook", instances=1):
     _install_tee()
     try:
         count = max(0, min(10000, int(count)))
         if count == 0:
             count = 1
         password = str(password or "")
-        create_page = bool(create_page) and str(platform) != "instagram"
         instances = max(1, min(6, int(instances or 1)))
         App.state("Warming up the embedded engine")
         os.environ["CHAND_HOME"] = str(App.storageRoot())
@@ -136,8 +135,6 @@ def run(count=1, password="", platform="facebook", create_page=False, instances=
             "xlsx": True,
             "xlsx_path_facebook": str(App.facebookWorkbookPath()),
             "xlsx_path_instagram": str(App.instagramWorkbookPath()),
-            "xlsx_path_facebook_cookies": str(App.facebookCookieWorkbookPath()),
-            "create_page": create_page,
             "instances": instances,
             "twofa_enroll": True,
             "profile_picture": False,
@@ -152,10 +149,9 @@ def run(count=1, password="", platform="facebook", create_page=False, instances=
                 App.log("[!] All files access not granted; writing to app-private storage\n")
         except Exception:
             pass
-        mode_note = " + page" if create_page else ""
         lanes = min(instances, count)
-        App.state("Creating %d %s account(s)%s on %d lane(s)"
-                  % (count, platform, mode_note, lanes))
+        App.state("Creating %d %s account(s) on %d lane(s)"
+                  % (count, platform, lanes))
         if platform == "instagram":
             result = core.quick_create_multi(cfg, count, password, "instagram", lanes)
         else:
