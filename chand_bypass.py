@@ -204,7 +204,7 @@ def press_enter():
 
 CONFIG_PATH = os.path.join(FOLDER_PATH, "chand_config.json")
 DEFAULT_CONFIG = {
-    "mail": "mailtm",
+    "mail": "auto",
     "confirm_mode": "landed",
     "otp_timeout": 240,
     "count": 1,
@@ -279,8 +279,10 @@ def load_config():
             merged.update(data)
             if "xlsx_path" in data and "xlsx_path_facebook" not in data:
                 merged["xlsx_path_facebook"] = data["xlsx_path"]
-            if merged.get("mail") not in ("mailtm", "imap"):
-                merged["mail"] = "mailtm"
+            mail_kind = str(merged.get("mail") or "auto").strip().lower()
+            mail_names = {"auto", "imap", "mailtm", "guerrilla", "inboxes"}
+            if not all(part.strip() in mail_names for part in mail_kind.split(",")):
+                merged["mail"] = "auto"
             if merged.get("confirm_mode") not in ("landed", "email"):
                 merged["confirm_mode"] = "landed"
             if merged.get("engine") not in ("auto", "chrome", "firefox"):
@@ -924,6 +926,7 @@ def _flatten(value):
             or value.get("msgs")
             or value.get("messages")
             or value.get("emails")
+            or value.get("list")
             or []
         )
     return []
@@ -1078,15 +1081,22 @@ class Inboxes:
                 if not mid or mid in seen:
                     continue
                 seen.add(mid)
+                full = {}
                 blob = json.dumps(msg).lower()
                 if not msg.get("content") and not msg.get("body") and not msg.get("text"):
                     status, full = http_json(
                         "GET", f"{self.base}/message/{quote(mid, safe='')}",
                         headers={"Accept": "application/json, text/plain, */*"}, timeout=25)
+                    full = full if isinstance(full, dict) else {}
                     blob += " " + json.dumps(full).lower()
                 if "facebook" not in blob and "meta" not in blob:
                     continue
-                code = _code_from(blob, sender="")
+                subject = str(msg.get("subject") or full.get("subject") or "")
+                body = str(msg.get("content") or msg.get("body") or msg.get("text")
+                           or full.get("content") or full.get("body") or full.get("text") or "")
+                text = _html_text(body) if "<" in body else body
+                code = (_code_from(subject + "\n" + text, sender="")
+                        or _code_from(subject, sender=""))
                 if code and code not in _seen_codes:
                     _seen_codes.add(code)
                     return code
@@ -1127,12 +1137,18 @@ class GuerrillaMail:
                 seen.add(mid)
                 status, full = http_json(
                     "GET", f"{self.base}?f=fetch_email&email_id={mid}&sid_token={self.sid}", timeout=20)
+                full = full if isinstance(full, dict) else {}
                 blob = json.dumps(full).lower()
                 if "facebook" not in blob and "meta" not in blob:
                     continue
-                code = _code_from(blob, sender="")
+                subject = str(full.get("mail_subject") or "")
+                body = str(full.get("mail_body") or "")
+                text = _html_text(body) if "<" in body else body
+                code = (_code_from(subject + "\n" + text, sender="")
+                        or _code_from(subject, sender=""))
                 if code and code not in _seen_codes:
                     _seen_codes.add(code)
+                    log(f"[*] mail {subject[:60]!r}")
                     return code
             time.sleep(2)
         return ""
@@ -2379,7 +2395,7 @@ def complete_confirmation(wd, mailbox, otp_timeout=240, interactive=True):
     if not code:
         if request_new_code(wd):
             code = wait_code(mailbox, mailbox.email,
-                             timeout=max(60, otp_timeout - first_wait))
+                             timeout=max(45, min(90, otp_timeout - first_wait)))
     if not code and interactive:
         code = manual_code(mailbox.email)
     if code:
@@ -2405,7 +2421,9 @@ def complete_confirmation(wd, mailbox, otp_timeout=240, interactive=True):
     if cookies.get("c_user"):
         uid = cookies["c_user"]
         log(f"[!] no code, saving uid {uid} as unconfirmed")
+        rotate_mail_provider()
         return uid, "unconfirmed"
+    rotate_mail_provider()
     raise RuntimeError("no confirmation code available")
 
 
@@ -2866,6 +2884,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         return finish(uid, status, wd.cookie_dict())
     except Exception as exc:
         log(f"[!] registration error: {type(exc).__name__}: {exc}")
+        rotate_mail_provider()
         if wd and not ANDROID_EMBEDDED:
             wd.screenshot(os.path.join(FOLDER_PATH, f"fail_{int(time.time())}.png"))
         return finish(uid, "failed", {})
@@ -3347,7 +3366,7 @@ def quick_create_instagram(cfg, target, shared_password="", lane="fb0"):
 
     def new_mailbox():
         return start_mailbox(
-            cfg.get("mail", "mailtm"),
+            cfg.get("mail", "auto"),
             os.environ.get("CHAND_IMAP_USER", ""),
             os.environ.get("CHAND_IMAP_PASS", ""),
             os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"),
@@ -3557,18 +3576,44 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
     return status
 
 # ------------------------------------------------------------------ main
+MAIL_POOL = ("guerrilla", "mailtm", "inboxes")
+_mail_rotation = 0
+_mail_lock = threading.Lock()
+
+
+def rotate_mail_provider():
+    global _mail_rotation
+    with _mail_lock:
+        _mail_rotation += 1
+
+
+def mail_provider_pool(kind):
+    kind = str(kind or "auto").strip().lower()
+    if kind in ("", "auto", "fast", "all"):
+        with _mail_lock:
+            offset = _mail_rotation % len(MAIL_POOL)
+        return list(MAIL_POOL[offset:] + MAIL_POOL[:offset])
+    pool = []
+    for name in (part.strip() for part in kind.split(",")):
+        if name in MAIL_POOL and name not in pool:
+            pool.append(name)
+    return pool or list(MAIL_POOL)
+
+
 def make_mailbox(kind, imap_user, imap_pass, imap_host):
-    # mail.tm only
-    if kind == "imap" and imap_user and imap_pass:
+    if imap_user and imap_pass and str(kind or "auto").strip().lower() in ("imap", "auto", ""):
         box = IMAPMail(imap_user, imap_pass, imap_host)
         if box.create():
             return box
-    provider = MailTM()
-    try:
-        if provider.create():
-            return provider
-    except Exception as exc:
-        log(f"[!] mailtm failed: {type(exc).__name__}: {exc}")
+    makers = {"mailtm": MailTM, "guerrilla": GuerrillaMail, "inboxes": Inboxes}
+    for name in mail_provider_pool(kind):
+        provider = makers[name]()
+        try:
+            if provider.create():
+                log(f"[*] mail provider {name}: {provider.email}")
+                return provider
+        except Exception as exc:
+            log(f"[!] {name} failed: {type(exc).__name__}: {str(exc)[:120]}")
     return None
 
 
@@ -3703,7 +3748,7 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
 
     def new_mailbox():
         return start_mailbox(
-            cfg.get("mail", "mailtm"),
+            cfg.get("mail", "auto"),
             os.environ.get("CHAND_IMAP_USER", ""),
             os.environ.get("CHAND_IMAP_PASS", ""),
             os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"),
@@ -3943,7 +3988,7 @@ def test_inbox(cfg):
     print(rule())
     try:
         mailbox = make_mailbox(
-            cfg.get("mail", "mailtm"),
+            cfg.get("mail", "auto"),
             os.environ.get("CHAND_IMAP_USER", ""),
             os.environ.get("CHAND_IMAP_PASS", ""),
             os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"),
@@ -4147,7 +4192,7 @@ def settings(cfg):
         print()
         print(section("settings"))
         print(rule())
-        print(field("mail provider", str(cfg.get("mail", "mailtm"))))
+        print(field("mail provider", str(cfg.get("mail", "auto"))))
         print(field("confirm mode", "landed (fast)" if cfg.get("confirm_mode", "landed") == "landed" else "email otp"))
         print(field("otp timeout", f"{cfg.get('otp_timeout', 240)}s"))
         print(field("default count", str(cfg.get("count", 1))))
@@ -4187,8 +4232,11 @@ def settings(cfg):
         print(f"  {paint('0', Palette.CLAY)}  back")
         pick = ask("choose")
         if pick == "1":
-            cfg["mail"] = "mailtm"
-            print(f"  mail provider -> {paint(cfg['mail'], Palette.BONE)}  {paint('(mail.tm only)', Palette.MUTED)}")
+            order = ("auto", "guerrilla", "mailtm", "inboxes")
+            current = str(cfg.get("mail") or "auto")
+            nxt = order[(order.index(current) + 1) % len(order)] if current in order else "auto"
+            cfg["mail"] = nxt
+            print(f"  mail provider -> {paint(nxt, Palette.BONE)}  {paint('(auto = fastest working pool)', Palette.MUTED)}")
         elif pick == "2":
             cfg["otp_timeout"] = ask_int("otp timeout seconds", int(cfg.get("otp_timeout", 240)), 30, 900)
         elif pick == "3":
@@ -4276,7 +4324,7 @@ def menu():
         if cfg.get("create_page"):
             print(field("page mode", f"on · page link + name · cookies -> {asset_path(cookie_xlsx_path(cfg))}"))
         print(field("instagram xlsx", f"{xlsx_count(asset_path(platform_xlsx_path(cfg, 'instagram')))} rows · {asset_path(platform_xlsx_path(cfg, 'instagram'))}"))
-        print(field("mail", str(cfg.get("mail", "mailtm"))))
+        print(field("mail", str(cfg.get("mail", "auto"))))
         print(field("instances", "%s lane(s)" % max(1, min(6, int(cfg.get("instances", 1) or 1)))))
         print(field("confirm", "landed (fast)" if cfg.get("confirm_mode", "landed") == "landed" else "email otp"))
         print(field("browser", "visible" if cfg.get("show") else f"headless {cfg.get('headless') or 'auto'}"))
@@ -4336,7 +4384,7 @@ def cli_main(argv=None):
     parser.add_argument("-n", "--count", type=int, default=1, help="how many accounts")
     parser.add_argument("--password", default="", help="shared password, blank = random each")
     parser.add_argument("--mail", default="",
-                        choices=["", "mailtm", "imap"],
+                        choices=["", "auto", "mailtm", "guerrilla", "inboxes", "imap"],
                         help="inbox provider (mail.tm for auto create; blank = config)")
     parser.add_argument("--imap-user", default=os.environ.get("CHAND_IMAP_USER", ""))
     parser.add_argument("--imap-pass", default=os.environ.get("CHAND_IMAP_PASS", ""))
@@ -4406,7 +4454,7 @@ def cli_main(argv=None):
         log(f"[*] driver: {CHROMEDRIVER_PATH}")
         check = (("chrome", CHROME_BIN), ("driver", CHROMEDRIVER_PATH))
         hint = "pkg install chromium chromedriver"
-    log(f"[*] mail: {cfg.get('mail', 'mailtm')}" + (f" ({args.imap_user})" if args.imap_user else ""))
+    log(f"[*] mail: {cfg.get('mail', 'auto')}" + (f" ({args.imap_user})" if args.imap_user else ""))
     log(f"[*] target: {count} account(s), {lanes} lane(s)")
     if cfg.get("create_page"):
         log(f"[*] page mode: on · {asset_path(platform_xlsx_path(cfg, 'facebook'))}")

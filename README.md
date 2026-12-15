@@ -2,9 +2,9 @@
 
 [![Android APK](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml/badge.svg)](https://github.com/Anonymousyasin/chand-bypass-32bit/actions/workflows/android.yml)
 
-A Facebook and Instagram account creator for 32-bit Android phones. Python, Firefox and the bridge are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. One GeckoView session runs a tight sequential loop: the next mail.tm inbox is fetched while the current account finishes, cookies are wiped between accounts, and each row is saved the moment it lands. Pick Facebook or Instagram on the create screen. The original Termux workflow is still in the same repository and still works.
+A Facebook and Instagram account creator for 32-bit Android phones. Python, Firefox and the bridge are packed into one APK: no Termux, no `pkg install`, no shell, no external browser. One GeckoView session runs a tight sequential loop: the next inbox is fetched while the current account finishes, cookies are wiped between accounts, and each row is saved the moment it lands. Pick Facebook or Instagram on the create screen. The original Termux workflow is still in the same repository and still works.
 
-Both makers use the same `chand_bypass.py` and mail.tm inboxes. Each platform writes its own workbook:
+Both makers use the same `chand_bypass.py` and disposable inboxes. Each platform writes its own workbook:
 
 ```
 /sdcard/AUTO_CREATE_CHAND/exports/facebook_accounts.xlsx
@@ -41,7 +41,7 @@ What is inside:
 5. For Facebook, turn on **Page mode** if each account should also create a page.
 6. Tap **Create accounts**.
 
-The first engine start takes a few seconds. Each lane gets its own GeckoView session, cookie jar, user agent and mail.tm inbox; the requested account count is split across the lanes you selected. Every attempt gets a fresh inbox, the signup form is filled, and the account is written to the workbook the moment it lands. `2FA` is generated for every Facebook account and stored in column 3; Instagram rows leave that column blank because Instagram does not enroll an authenticator during signup. A failed attempt retries once in a clean session instead of losing the batch. Page mode keeps the account even if the page step fails: the two page columns stay blank and the failure is logged.
+The first engine start takes a few seconds. Each lane gets its own GeckoView session, cookie jar, user agent and inbox; the requested account count is split across the lanes you selected. Every attempt gets a fresh inbox, the signup form is filled, and the account is written to the workbook the moment it lands. `2FA` is generated for every Facebook account and stored in column 3; Instagram rows leave that column blank because Instagram does not enroll an authenticator during signup. A failed attempt retries once in a clean session instead of losing the batch. Page mode keeps the account even if the page step fails: the two page columns stay blank and the failure is logged.
 
 Releases are signed with a stable project key stored in GitHub Actions secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), and CI refuses to publish an APK whose certificate does not match that key. Builds before `v2.2.2` used a per-run debug key, so installing `v2.2.2` over one of those requires a single uninstall. Every later build updates in place.
 
@@ -49,7 +49,7 @@ Releases are signed with a stable project key stored in GitHub Actions secrets (
 
 | item | value |
 |---|---|
-| mail provider | mail.tm only |
+| mail provider | `auto` pool: guerrillamail, mail.tm, inboxes.com |
 | confirmation | Facebook accepts `c_user` off `/reg`; Instagram accepts `ds_user_id` and saves `sessionid` cookies |
 | workbook | `exports/facebook_accounts.xlsx` and `exports/instagram_accounts.xlsx`; page mode adds `page link` + `page name` on Facebook rows |
 | page cookies | `exports/facebook_cookies.xlsx` (used only when page mode is on) |
@@ -121,7 +121,7 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 
 | key | default | meaning |
 |---|---|---|
-| `mail` | `mailtm` | inbox provider (`mailtm` for auto create) |
+| `mail` | `auto` | inbox provider: `auto`, `mailtm`, `guerrilla`, `inboxes`, `imap` or a comma list |
 | `confirm_mode` | `landed` | `landed` = accept the session as soon as it appears; `email` = wait for the OTP |
 | `otp_timeout` | `240` | seconds to wait for the confirmation mail |
 | `count` | `1` | default accounts per run |
@@ -154,7 +154,7 @@ Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confi
 
 ### Standalone
 
-The APK forces the fast path: `mailtm`, `landed`, workbooks on, 2FA on, desktop GeckoView. The lane count comes from the **Instances** field on the create screen. It reads `chand_config.json` from the output folder only for `otp_timeout`, `reuse_attempts` and `page_category`; it never writes a config file. The outputs are `facebook_accounts.xlsx`, `instagram_accounts.xlsx` and, in page mode, `facebook_cookies.xlsx`.
+The APK forces the fast path: `auto` mail pool, `landed`, workbooks on, 2FA on, desktop GeckoView. The lane count comes from the **Instances** field on the create screen. It reads `chand_config.json` from the output folder only for `otp_timeout`, `reuse_attempts` and `page_category`; it never writes a config file. The outputs are `facebook_accounts.xlsx`, `instagram_accounts.xlsx` and, in page mode, `facebook_cookies.xlsx`.
 
 ## Output
 
@@ -171,7 +171,7 @@ If a workbook path is broken (a file where a folder belongs, or a folder where t
 - **All files access denied**: the app shows its private output path; grant access from Settings > Apps > chand standalone > Permissions, then reopen the app.
 - **Engine did not come up**: force-stop and reopen the app. The log shows the extension bridge diagnostic (`tabs`/`ids`) at the start of each run.
 - **No form rendered**: the page may be rate-limited or offline. Retry; the tool rebuilds the browser session automatically.
-- **mail.tm errors**: the provider rate-limits; wait and retry.
+- **mail errors**: a provider can rate-limit or silently drop mail; `auto` rotates to the next provider on a failed attempt, or pin one with `--mail`.
 - **Termux: `firefox` or `geckodriver` missing**: `pkg install firefox geckodriver`.
 - **Termux: renderer crash / session died**: use the Firefox engine (`--engine firefox`).
 - **Termux: storage errors**: `/sdcard` unavailable, so the tool fell back to `$HOME/AUTO_CREATE_CHAND`.

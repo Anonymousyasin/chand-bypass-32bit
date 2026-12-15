@@ -130,7 +130,7 @@ def run(count=1, password="", platform="facebook", create_page=False, instances=
             App.log("[!] bridge diag failed: %s\n" % exc)
         cfg = core.load_config()
         cfg.update({
-            "mail": "mailtm",
+            "mail": "auto",
             "engine": "firefox",
             "confirm_mode": "landed",
             "xlsx": True,
