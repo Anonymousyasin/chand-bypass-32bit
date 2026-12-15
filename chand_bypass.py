@@ -212,6 +212,7 @@ DEFAULT_CONFIG = {
     "headless": "auto",
     "engine": "auto",
     "reuse_attempts": 2,
+    "instances": 1,
     "xlsx": True,
     "xlsx_path": "exports/accounts.xlsx",
     "xlsx_path_facebook": "exports/facebook_accounts.xlsx",
@@ -845,6 +846,27 @@ PAGE_NOUNS = (
     "Stone", "Studio", "Thicket", "Trail", "Valley", "Vista", "Wharf", "Wick",
 )
 PAGE_SUFFIXES = ("Studio", "Works", "Co", "House", "Notes", "Daily", "Lab", "Corner")
+
+
+_PAGE_NAME_LOCK = threading.Lock()
+_PAGE_NAME_RESERVED = set()
+
+
+def reset_page_name_reservations():
+    with _PAGE_NAME_LOCK:
+        _PAGE_NAME_RESERVED.clear()
+
+
+def claim_page_name(cfg=None):
+    """Pick a name no other lane has claimed or written to the workbook yet."""
+    with _PAGE_NAME_LOCK:
+        with _XLSX_LOCK:
+            taken = set(str(value).strip().lower()
+                        for value in taken_page_names(cfg) if str(value).strip())
+        taken |= _PAGE_NAME_RESERVED
+        name = random_page_name(taken)
+        _PAGE_NAME_RESERVED.add(name.strip().lower())
+        return name
 
 
 def random_page_name(taken=None):
@@ -3128,9 +3150,10 @@ def register_instagram(mailbox, password, first, last, dob, otp_timeout=240, eng
             shutil.rmtree(temp_profile, ignore_errors=True)
 
 
-def quick_create_instagram(cfg, target, shared_password=""):
+def quick_create_instagram(cfg, target, shared_password="", lane="fb0"):
     apply_runtime(cfg)
-    set_log_prefix("[ig] ")
+    lane = str(lane or "fb0")
+    set_log_prefix("[%s] " % lane if lane != "fb0" else "[ig] ")
     target = max(0, int(target))
     if target <= 0:
         return {"platform": "instagram", "made": 0, "target": 0, "confirmed": 0,
@@ -3191,7 +3214,7 @@ def quick_create_instagram(cfg, target, shared_password=""):
                 uid, status, cookies, username = register_instagram(
                     box, password, first, last, dob,
                     otp_timeout=int(cfg.get("otp_timeout", 240)),
-                    engine=cfg.get("engine", "auto"), lane="fb0",
+                    engine=cfg.get("engine", "auto"), lane=lane,
                 )
             except KeyboardInterrupt:
                 made = target
@@ -3227,6 +3250,7 @@ def quick_create_instagram(cfg, target, shared_password=""):
     elapsed = max(1, round(time.time() - started))
     result = {
         "platform": "instagram",
+        "lane": lane,
         "made": made,
         "confirmed": confirmed,
         "created": created,
@@ -3246,11 +3270,14 @@ def instagram_create(cfg):
     print(rule())
     target = ask_int("how many instagram accounts", int(cfg.get("count", 1)), 1, 10000)
     shared_password = ask("password for all (blank = random each)")
+    lanes = max(1, min(6, int(cfg.get("instances", 1) or 1)))
+    lanes = min(lanes, target)
     print(
-        f"  {paint(str(target), Palette.BONE)} instagram · sequential · "
+        f"  {paint(str(target), Palette.BONE)} instagram · "
+        f"{paint(str(lanes) + ' lane(s)', Palette.MOSS)} · "
         f"{paint(platform_xlsx_path(cfg, 'instagram'), Palette.MUTED)}"
     )
-    result = quick_create_instagram(cfg, target, shared_password)
+    result = quick_create_multi(cfg, target, shared_password, "instagram", lanes)
     print()
     print(rule())
     summary = "%s/%s accounts" % (result["made"], result["target"])
@@ -3477,10 +3504,11 @@ def view_accounts():
             print(f"\n  {paint(f'... showing last 8 of {len(rows)}', Palette.DIM, Palette.MUTED)}")
 
 
-def quick_create(cfg, target, shared_password=""):
-    """One GeckoView session, one account at a time: prefetch, land, clear, repeat."""
+def quick_create(cfg, target, shared_password="", lane="fb0"):
+    """One GeckoView lane, one account at a time: prefetch, land, clear, repeat."""
     apply_runtime(cfg)
-    set_log_prefix("[fb] ")
+    lane = str(lane or "fb0")
+    set_log_prefix("[%s] " % lane if lane != "fb0" else "[fb] ")
     target = max(0, int(target))
     if target <= 0:
         return {
@@ -3555,14 +3583,14 @@ def quick_create(cfg, target, shared_password=""):
             log(field("password", password))
             if try_index:
                 log(f"  {paint('retry', Palette.SAND)} clean session, same inbox")
-            page_name = random_page_name(taken_page_names(cfg)) if cfg.get("create_page") else ""
+            page_name = claim_page_name(cfg) if cfg.get("create_page") else ""
             try:
                 uid, status, cookies, page_link, page_name = register_account(
                     box, password, first, last, sex, dob,
                     interactive=sys.stdin.isatty(),
                     otp_timeout=int(cfg.get("otp_timeout", 240)),
                     confirm_mode=cfg.get("confirm_mode", "landed"),
-                    engine=cfg.get("engine", "auto"), lane="fb0",
+                    engine=cfg.get("engine", "auto"), lane=lane,
                     create_page_mode=bool(cfg.get("create_page")),
                     page_name=page_name,
                     page_category=str(cfg.get("page_category") or "Digital creator"),
@@ -3606,6 +3634,7 @@ def quick_create(cfg, target, shared_password=""):
     elapsed = max(1, round(time.time() - started))
     result = {
         "platform": "facebook",
+        "lane": lane,
         "made": made,
         "confirmed": confirmed,
         "created": created,
@@ -3620,6 +3649,80 @@ def quick_create(cfg, target, shared_password=""):
     return result
 
 
+def split_targets(total, workers):
+    total = max(0, int(total))
+    workers = max(1, int(workers))
+    base, extra = divmod(total, workers)
+    return [base + (1 if index < extra else 0) for index in range(workers)]
+
+
+def quick_create_multi(cfg, target, shared_password="", platform="facebook", instances=1):
+    """Run N isolated lanes in parallel and merge their counters."""
+    target = max(0, int(target))
+    instances = max(1, min(6, int(instances or 1)))
+    active = min(instances, target) if target else 0
+    reset_page_name_reservations()
+    if active <= 1:
+        if platform == "instagram":
+            result = quick_create_instagram(cfg, target, shared_password, lane="fb0")
+        else:
+            result = quick_create(cfg, target, shared_password, lane="fb0")
+        result["instances"] = 1
+        return result
+    apply_runtime(cfg)
+    chunks = split_targets(target, active)
+    log(f"[*] {active} lanes · target split {(' + '.join(str(chunk) for chunk in chunks))}"
+        f" · {target} accounts")
+    started = time.time()
+    results = []
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=active, thread_name_prefix="chand-lane") as pool:
+        futures = []
+        for index, chunk in enumerate(chunks):
+            lane = "fb%d" % index
+            if platform == "instagram":
+                futures.append(pool.submit(
+                    quick_create_instagram, cfg, chunk, shared_password, lane))
+            else:
+                futures.append(pool.submit(
+                    quick_create, cfg, chunk, shared_password, lane))
+        for future in futures:
+            try:
+                results.append(future.result())
+            except Exception as exc:
+                results.append({
+                    "platform": platform, "made": 0, "confirmed": 0, "created": 0,
+                    "pages": 0, "target": 0, "attempts": 0, "seconds": 1,
+                    "per_minute": 0,
+                    "errors": ["lane crashed: %s: %s" % (type(exc).__name__, exc)],
+                })
+    elapsed = max(1, round(time.time() - started))
+    made = sum(int(item.get("made") or 0) for item in results)
+    aggregated = {
+        "platform": platform,
+        "instances": active,
+        "made": made,
+        "confirmed": sum(int(item.get("confirmed") or 0) for item in results),
+        "created": sum(int(item.get("created") or 0) for item in results),
+        "pages": sum(int(item.get("pages") or 0) for item in results),
+        "target": target,
+        "attempts": sum(int(item.get("attempts") or 0) for item in results),
+        "seconds": elapsed,
+        "per_minute": round(made / elapsed * 60, 1) if made else 0,
+        "errors": [str(error) for item in results for error in (item.get("errors") or [])],
+        "lanes": [
+            {"lane": item.get("lane", "fb%d" % index),
+             "made": item.get("made", 0),
+             "attempts": item.get("attempts", 0),
+             "errors": item.get("errors", [])}
+            for index, item in enumerate(results)
+        ],
+    }
+    log(f"  {paint('all lanes done', Palette.MOSS)} {made}/{target} in {elapsed}s"
+        f" · {aggregated['per_minute']}/min")
+    return aggregated
+
+
 def auto_create(cfg):
     print()
     print(section("quick create", "temp inbox · facebook · records on"))
@@ -3628,14 +3731,17 @@ def auto_create(cfg):
     cfg["count"] = target
     save_config(cfg)
     shared_password = ask("password for all (blank = random each)")
+    lanes = max(1, min(6, int(cfg.get("instances", 1) or 1)))
+    lanes = min(lanes, target)
     print(
-        f"  {paint(str(target), Palette.BONE)} facebook · sequential · "
+        f"  {paint(str(target), Palette.BONE)} facebook · "
+        f"{paint(str(lanes) + ' lane(s)', Palette.MOSS)} · "
         f"{paint(platform_xlsx_path(cfg, 'facebook'), Palette.MUTED)}"
     )
     if cfg.get("create_page"):
         print(f"  {paint('page mode', Palette.MOSS)} page per account · cookies -> "
               f"{paint(cookie_xlsx_path(cfg), Palette.MUTED)}")
-    result = quick_create(cfg, target, shared_password)
+    result = quick_create_multi(cfg, target, shared_password, "facebook", lanes)
     print()
     print(rule())
     made_line = f"{result['made']}/{result['target']} accounts"
@@ -3864,6 +3970,7 @@ def settings(cfg):
         print(field("confirm mode", "landed (fast)" if cfg.get("confirm_mode", "landed") == "landed" else "email otp"))
         print(field("otp timeout", f"{cfg.get('otp_timeout', 240)}s"))
         print(field("default count", str(cfg.get("count", 1))))
+        print(field("instances", "%s lane(s)" % max(1, min(6, int(cfg.get("instances", 1) or 1)))))
         print(field("browser", "visible" if cfg.get("show") else "headless"))
         print(field("engine", str(cfg.get("engine") or "auto") + f" (using {choose_engine(cfg)})"))
         print(field("attempts per account", str(cfg.get("reuse_attempts", 2))))
@@ -3884,6 +3991,7 @@ def settings(cfg):
         print(f"  {paint('1', Palette.CLAY)}  change mail provider")
         print(f"  {paint('2', Palette.CLAY)}  change otp timeout")
         print(f"  {paint('3', Palette.CLAY)}  change default count")
+        print(f"  {paint('i', Palette.CLAY)}  change parallel instances (1-6 lanes)")
         print(f"  {paint('4', Palette.CLAY)}  toggle visible browser")
         print(f"  {paint('5', Palette.CLAY)}  change attempts per account")
         print(f"  {paint('6', Palette.CLAY)}  toggle xlsx export")
@@ -3904,6 +4012,11 @@ def settings(cfg):
             cfg["otp_timeout"] = ask_int("otp timeout seconds", int(cfg.get("otp_timeout", 240)), 30, 900)
         elif pick == "3":
             cfg["count"] = ask_int("default count", int(cfg.get("count", 1)), 1, 10000)
+        elif pick in ("i", "I"):
+            cfg["instances"] = ask_int(
+                "parallel lanes (1 = sequential, 6 = max)",
+                int(cfg.get("instances", 1) or 1), 1, 6)
+            print(f"  instances -> {paint(str(cfg['instances']) + ' lane(s)', Palette.BONE)}")
         elif pick == "4":
             if cfg.get("show"):
                 cfg["show"] = False
@@ -3983,6 +4096,7 @@ def menu():
             print(field("page mode", f"on · page link + name · cookies -> {asset_path(cookie_xlsx_path(cfg))}"))
         print(field("instagram xlsx", f"{xlsx_count(asset_path(platform_xlsx_path(cfg, 'instagram')))} rows · {asset_path(platform_xlsx_path(cfg, 'instagram'))}"))
         print(field("mail", str(cfg.get("mail", "mailtm"))))
+        print(field("instances", "%s lane(s)" % max(1, min(6, int(cfg.get("instances", 1) or 1)))))
         print(field("confirm", "landed (fast)" if cfg.get("confirm_mode", "landed") == "landed" else "email otp"))
         print(field("browser", "visible" if cfg.get("show") else f"headless {cfg.get('headless') or 'auto'}"))
         engine_state = paint("ok", Palette.MOSS) if (chrome_ok and driver_ok) else paint("missing", Palette.CLAY)
@@ -4040,9 +4154,9 @@ def cli_main(argv=None):
     parser = argparse.ArgumentParser(description="chand registration tool")
     parser.add_argument("-n", "--count", type=int, default=1, help="how many accounts")
     parser.add_argument("--password", default="", help="shared password, blank = random each")
-    parser.add_argument("--mail", default="mailtm",
-                        choices=["mailtm", "imap"],
-                        help="inbox provider (mail.tm for auto create)")
+    parser.add_argument("--mail", default="",
+                        choices=["", "mailtm", "imap"],
+                        help="inbox provider (mail.tm for auto create; blank = config)")
     parser.add_argument("--imap-user", default=os.environ.get("CHAND_IMAP_USER", ""))
     parser.add_argument("--imap-pass", default=os.environ.get("CHAND_IMAP_PASS", ""))
     parser.add_argument("--imap-host", default=os.environ.get("CHAND_IMAP_HOST", "imap.gmail.com"))
@@ -4061,6 +4175,8 @@ def cli_main(argv=None):
     parser.add_argument("--page", dest="page", action="store_true", default=None,
                         help="also create a facebook page per account")
     parser.add_argument("--no-page", dest="page", action="store_false", help="skip page creation")
+    parser.add_argument("--instances", type=int, default=0,
+                        help="parallel lanes, 1-6 (0 = use config)")
     args = parser.parse_args(argv)
     cfg = load_config()
     ensure_workbooks(cfg)
@@ -4076,15 +4192,21 @@ def cli_main(argv=None):
         cfg["confirm_mode"] = args.confirm_mode
     if args.engine:
         cfg["engine"] = args.engine
+    if args.mail:
+        cfg["mail"] = args.mail
+    if args.instances:
+        cfg["instances"] = max(1, min(6, int(args.instances)))
+    lanes = max(1, min(6, int(cfg.get("instances", 1) or 1)))
     count = max(1, args.count)
     global HEADLESS
     if args.show:
         HEADLESS = "0"
     if args.platform == "instagram":
         apply_runtime(cfg)
-        result = quick_create_instagram(cfg, count, args.password)
+        result = quick_create_multi(cfg, count, args.password, "instagram", lanes)
         log("")
-        log(f"[*] instagram done {result['made']}/{result['target']} in {result['seconds']}s")
+        log(f"[*] instagram done {result['made']}/{result['target']} in {result['seconds']}s"
+            f" · {result.get('instances', lanes)} lane(s)")
         return
 
     os.system("clear" if os.name != "nt" else "cls")
@@ -4103,8 +4225,8 @@ def cli_main(argv=None):
         log(f"[*] driver: {CHROMEDRIVER_PATH}")
         check = (("chrome", CHROME_BIN), ("driver", CHROMEDRIVER_PATH))
         hint = "pkg install chromium chromedriver"
-    log(f"[*] mail: {args.mail}" + (f" ({args.imap_user})" if args.imap_user else ""))
-    log(f"[*] target: {count} account(s), sequential")
+    log(f"[*] mail: {cfg.get('mail', 'mailtm')}" + (f" ({args.imap_user})" if args.imap_user else ""))
+    log(f"[*] target: {count} account(s), {lanes} lane(s)")
     if cfg.get("create_page"):
         log(f"[*] page mode: on · {asset_path(platform_xlsx_path(cfg, 'facebook'))}")
         log(f"[*] cookies: {asset_path(cookie_xlsx_path(cfg))}")
@@ -4113,6 +4235,14 @@ def cli_main(argv=None):
             log(f"[!] {label} missing/not executable: {binary}")
             log(f"    {hint}   (or set CHROME_BIN / CHROMEDRIVER_PATH / FIREFOX_BIN / GECKODRIVER_PATH)")
 
+    if lanes > 1:
+        result = quick_create_multi(cfg, count, args.password, "facebook", lanes)
+        log(f"\n[*] done, {result['made']}/{count} accounts"
+            f" · {result['per_minute']}/min")
+        log(f"[*] records in {FOLDER_PATH}")
+        return
+
+    reset_page_name_reservations()
     made = 0
     for index in range(1, count + 1):
         log(f"\n[{index}/{count}] account")
@@ -4125,7 +4255,7 @@ def cli_main(argv=None):
             first, last, sex, dob = pick_identity()
             password = args.password or random_password()
             log(f"[*] name {first} {last}  password {password}")
-            page_name = random_page_name(taken_page_names(cfg)) if cfg.get("create_page") else ""
+            page_name = claim_page_name(cfg) if cfg.get("create_page") else ""
             uid, status, cookies, page_link, page_name = register_account(
                 mailbox, password, first, last, sex, dob,
                 interactive=sys.stdin.isatty(), otp_timeout=args.otp_timeout,

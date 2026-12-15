@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private final Handler keepHandler = new Handler(Looper.getMainLooper());
     private long runStartedAt = 0L;
     private long lastNotifyAt = 0L;
+    private int runTarget = 0;
     private String lastNotifyText = "";
     private final Runnable keepTick = new Runnable() {
         @Override
@@ -55,6 +56,7 @@ public class MainActivity extends Activity {
     private TextView logView;
     private ScrollView logScroll;
     private EditText countField;
+    private EditText instancesField;
     private EditText passwordField;
     private Button startButton;
     private Button stopButton;
@@ -90,6 +92,7 @@ public class MainActivity extends Activity {
         logView = findViewById(R.id.log_view);
         logScroll = findViewById(R.id.log_scroll);
         countField = findViewById(R.id.count_field);
+        instancesField = findViewById(R.id.instances_field);
         passwordField = findViewById(R.id.password_field);
         startButton = findViewById(R.id.btn_run);
         stopButton = findViewById(R.id.btn_stop);
@@ -126,6 +129,8 @@ public class MainActivity extends Activity {
 
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
         countField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        instancesField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1)});
+        instancesField.setInputType(InputType.TYPE_CLASS_NUMBER);
 
         startButton.setOnClickListener(v -> beginRun());
         stopButton.setOnClickListener(v -> {
@@ -360,10 +365,12 @@ public class MainActivity extends Activity {
         final String platform = ((android.widget.RadioButton) findViewById(R.id.mode_instagram))
                 .isChecked() ? "instagram" : "facebook";
         final boolean createPage = platform.equals("facebook") && pageSwitch.isChecked();
+        final int instances = Math.min(6, readCount(instancesField, 1));
         final String password = passwordField.getText().toString().trim();
         AppBridge.clearStop();
         AppBridge.setRunning(true);
         runStartedAt = System.currentTimeMillis();
+        runTarget = count;
         lastNotifyAt = 0L;
         lastNotifyText = "";
         AppBridge.clearLog();
@@ -381,7 +388,7 @@ public class MainActivity extends Activity {
                 ensurePython(getApplicationContext());
                 Python.getInstance()
                         .getModule("chand_android")
-                        .callAttr("run", count, password, platform, createPage);
+                        .callAttr("run", count, password, platform, createPage, instances);
             } catch (Throwable error) {
                 String trace = Log.getStackTraceString(error);
                 AppBridge.log("\n[!] java: " + trace + "\n");
@@ -420,13 +427,24 @@ public class MainActivity extends Activity {
             return;
         }
         int made = 0;
-        int target = 0;
+        int target = runTarget;
         int attempt = 0;
+        java.util.HashMap<String, Integer> laneMade = new java.util.HashMap<>();
         java.util.regex.Matcher landed = java.util.regex.Pattern
-                .compile("\\[fb\\]\\s+\\[(\\d+)/(\\d+)\\]\\s+landed").matcher(log);
+                .compile("\\[(?:fb|ig)\\d*\\]\\s+\\[(\\d+)/(\\d+)\\]\\s+landed").matcher(log);
         while (landed.find()) {
-            made = Math.max(made, Integer.parseInt(landed.group(1)));
-            target = Integer.parseInt(landed.group(2));
+            String key = landed.group(0).substring(0, landed.group(0).indexOf(']') + 1);
+            int count = Integer.parseInt(landed.group(1));
+            int previous = laneMade.containsKey(key) ? laneMade.get(key) : 0;
+            laneMade.put(key, Math.max(previous, count));
+        }
+        for (int value : laneMade.values()) {
+            made += value;
+        }
+        if (target == 0) {
+            for (Integer value : laneMade.values()) {
+                target += value;
+            }
         }
         java.util.regex.Matcher tries =
                 java.util.regex.Pattern.compile("attempt (\\d+)/").matcher(log);
@@ -438,7 +456,7 @@ public class MainActivity extends Activity {
         String avg = made > 0
                 ? String.format(java.util.Locale.US, "%.1fs avg", seconds / made)
                 : String.format(java.util.Locale.US, "%.0fs", seconds);
-        String progress = target > 0 ? "fb " + made + "/" + target : "starting";
+        String progress = target > 0 ? made + "/" + target : "starting";
         String line = progress + " · attempt " + attempt + " · " + avg;
         setStatus(line);
         long now = System.currentTimeMillis();

@@ -3,13 +3,16 @@
     <string name="app_name">chand standalone</string>
     <string name="eyebrow">STANDALONE / EMBEDDED</string>
     <string name="title">chand</string>
-    <string name="subtitle">Facebook and Instagram account creator with Python and the Firefox engine built in. Signups run one at a time in a clean browser session. No Termux, no installs, no shell.</string>
+    <string name="subtitle">Facebook and Instagram account creator with Python and the Firefox engine built in. Signups run in clean isolated lanes, one account per lane at a time. No Termux, no installs, no shell.</string>
     <string name="storage_label">STORAGE</string>
     <string name="grant_storage">Grant storage access</string>
     <string name="storage_private">App-private storage. Grant All files access to write /sdcard/AUTO_CREATE_CHAND/exports.</string>
     <string name="storage_external">Writing workbooks in /sdcard/AUTO_CREATE_CHAND/exports</string>
     <string name="last_action">STATUS</string>
     <string name="count_label">COUNT</string>
+    <string name="instances_label">INSTANCES</string>
+    <string name="instances_default">1</string>
+    <string name="instances_hint">parallel lanes · 1–6. more lanes = more accounts per minute, same IP.</string>
     <string name="password_label">PASSWORD (BLANK = RANDOM)</string>
     <string name="password_hint">optional shared password</string>
     <string name="run">Create accounts</string>

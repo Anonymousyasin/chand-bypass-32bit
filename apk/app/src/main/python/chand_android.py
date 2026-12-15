@@ -109,7 +109,7 @@ def _load_core():
     return importlib.import_module("chand_bypass")
 
 
-def run(count=1, password="", platform="facebook", create_page=False):
+def run(count=1, password="", platform="facebook", create_page=False, instances=1):
     _install_tee()
     try:
         count = max(0, min(10000, int(count)))
@@ -117,6 +117,7 @@ def run(count=1, password="", platform="facebook", create_page=False):
             count = 1
         password = str(password or "")
         create_page = bool(create_page) and str(platform) != "instagram"
+        instances = max(1, min(6, int(instances or 1)))
         App.state("Warming up the embedded engine")
         os.environ["CHAND_HOME"] = str(App.storageRoot())
         core = _load_core()
@@ -137,6 +138,7 @@ def run(count=1, password="", platform="facebook", create_page=False):
             "xlsx_path_instagram": str(App.instagramWorkbookPath()),
             "xlsx_path_facebook_cookies": str(App.facebookCookieWorkbookPath()),
             "create_page": create_page,
+            "instances": instances,
             "twofa_enroll": True,
             "profile_picture": False,
             "reuse_attempts": 2,
@@ -151,11 +153,13 @@ def run(count=1, password="", platform="facebook", create_page=False):
         except Exception:
             pass
         mode_note = " + page" if create_page else ""
-        App.state("Creating %d %s account(s)%s" % (count, platform, mode_note))
+        lanes = min(instances, count)
+        App.state("Creating %d %s account(s)%s on %d lane(s)"
+                  % (count, platform, mode_note, lanes))
         if platform == "instagram":
-            result = core.quick_create_instagram(cfg, count, password)
+            result = core.quick_create_multi(cfg, count, password, "instagram", lanes)
         else:
-            result = core.quick_create(cfg, count, password)
+            result = core.quick_create_multi(cfg, count, password, "facebook", lanes)
         App.finished(json.dumps(result))
     except Exception:
         text = traceback.format_exc()

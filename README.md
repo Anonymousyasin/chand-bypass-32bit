@@ -37,11 +37,11 @@ What is inside:
 1. Download `chand-standalone-*.apk` and install it (allow install from unknown sources).
 2. Open **chand standalone**.
 3. Tap **Grant storage access** and allow **All files access**. This lets the app write the workbook under `/sdcard/AUTO_CREATE_CHAND/exports/`. If you skip this, the app still runs and writes to its private folder; the exact path is shown in the app.
-4. Pick **Facebook** or **Instagram**, set the account count and an optional shared password (blank = random password per account).
+4. Pick **Facebook** or **Instagram**, set the account count, the number of parallel **Instances** (1-6 lanes), and an optional shared password (blank = random password per account).
 5. For Facebook, turn on **Page mode** if each account should also create a page.
 6. Tap **Create accounts**.
 
-The first engine start takes a few seconds. Every attempt gets a fresh mail.tm inbox, the session cookie jar is cleared, the signup form is filled, and the account is written to the workbook the moment it lands. `2FA` is generated for every Facebook account and stored in column 3; Instagram rows leave that column blank because Instagram does not enroll an authenticator during signup. A failed attempt retries once in a clean session instead of losing the batch. Page mode keeps the account even if the page step fails: the two page columns stay blank and the failure is logged.
+The first engine start takes a few seconds. Each lane gets its own GeckoView session, cookie jar, user agent and mail.tm inbox; the requested account count is split across the lanes you selected. Every attempt gets a fresh inbox, the signup form is filled, and the account is written to the workbook the moment it lands. `2FA` is generated for every Facebook account and stored in column 3; Instagram rows leave that column blank because Instagram does not enroll an authenticator during signup. A failed attempt retries once in a clean session instead of losing the batch. Page mode keeps the account even if the page step fails: the two page columns stay blank and the failure is logged.
 
 Releases are signed with a stable project key stored in GitHub Actions secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), and CI refuses to publish an APK whose certificate does not match that key. Builds before `v2.2.2` used a per-run debug key, so installing `v2.2.2` over one of those requires a single uninstall. Every later build updates in place.
 
@@ -54,7 +54,7 @@ Releases are signed with a stable project key stored in GitHub Actions secrets (
 | workbook | `exports/facebook_accounts.xlsx` and `exports/instagram_accounts.xlsx`; page mode adds `page link` + `page name` on Facebook rows |
 | page cookies | `exports/facebook_cookies.xlsx` (used only when page mode is on) |
 | 2FA | TOTP secret generated per account and saved in column 3 |
-| concurrency | one GeckoView session and one native port, sequential with inbox prefetch |
+| concurrency | 1-6 isolated GeckoView lanes, one account in flight per lane, count split across lanes |
 | browser | embedded GeckoView, desktop UA rotation |
 | crash recovery | content-process crashes recreate that lane's GeckoSession automatically |
 | output folder | `/sdcard/AUTO_CREATE_CHAND` when All files access is granted, otherwise the app's private `files/AUTO_CREATE_CHAND` |
@@ -129,6 +129,7 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 | `headless` | `auto` | `auto`, `old` or `new` headless mode |
 | `engine` | `auto` | `auto`, `chrome` or `firefox`; auto picks Firefox on 32-bit |
 | `reuse_attempts` | `2` | attempts per account |
+| `instances` | `1` | parallel lanes, 1-6; the APK sets this from the create screen |
 | `xlsx` | `true` | append each account to its platform workbook |
 | `xlsx_path_facebook` | `exports/facebook_accounts.xlsx` | Facebook workbook path relative to the output folder |
 | `xlsx_path_instagram` | `exports/instagram_accounts.xlsx` | Instagram workbook path relative to the output folder |
@@ -137,7 +138,7 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 | `page_category` | `Digital creator` | category text used on the page form |
 | `twofa_enroll` | `false` | generate a TOTP secret per account |
 
-Menu: `1` facebook maker, `2` instagram maker, `3` accounts, `4` settings (includes page mode), `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
+Menu: `1` facebook maker, `2` instagram maker, `3` accounts, `4` settings (includes page mode and instances), `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
 
 CLI examples:
 
@@ -145,14 +146,15 @@ CLI examples:
 python chand_bypass.py -n 3 --confirm-mode landed
 python chand_bypass.py -n 1 --engine firefox --xlsx --2fa
 python chand_bypass.py -n 5 --page
+python chand_bypass.py -n 20 --instances 4
 python chand_bypass.py --help
 ```
 
-Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--platform facebook|instagram`, `--xlsx/--no-xlsx`, `--xlsx-path` (workbook for the selected platform), `--2fa`, `--page/--no-page`.
+Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confirm-mode landed|email`, `--engine auto|chrome|firefox`, `--platform facebook|instagram`, `--xlsx/--no-xlsx`, `--xlsx-path` (workbook for the selected platform), `--2fa`, `--page/--no-page`, `--instances 1-6`.
 
 ### Standalone
 
-The APK forces the fast path: `mailtm`, `landed`, workbooks on, 2FA on, desktop GeckoView, one lane. It reads `chand_config.json` from the output folder only for `otp_timeout`, `reuse_attempts` and `page_category`; it never writes a config file. The outputs are `facebook_accounts.xlsx`, `instagram_accounts.xlsx` and, in page mode, `facebook_cookies.xlsx`.
+The APK forces the fast path: `mailtm`, `landed`, workbooks on, 2FA on, desktop GeckoView. The lane count comes from the **Instances** field on the create screen. It reads `chand_config.json` from the output folder only for `otp_timeout`, `reuse_attempts` and `page_category`; it never writes a config file. The outputs are `facebook_accounts.xlsx`, `instagram_accounts.xlsx` and, in page mode, `facebook_cookies.xlsx`.
 
 ## Output
 
