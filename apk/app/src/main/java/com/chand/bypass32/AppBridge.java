@@ -211,6 +211,14 @@ public final class AppBridge {
         return root + "/exports/instagram_accounts.xlsx";
     }
 
+    public static String facebookCookieWorkbookPath() {
+        String root = storageRoot();
+        if (root.isEmpty()) {
+            return "exports/facebook_cookies.xlsx";
+        }
+        return root + "/exports/facebook_cookies.xlsx";
+    }
+
     public static String workbookPath() {
         return facebookWorkbookPath();
     }

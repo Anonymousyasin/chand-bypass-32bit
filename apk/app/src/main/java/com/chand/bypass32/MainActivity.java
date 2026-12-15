@@ -20,7 +20,9 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -74,6 +76,8 @@ public class MainActivity extends Activity {
     private Button tabCreate;
     private Button tabAccounts;
     private GeckoView engineView;
+    private Switch pageSwitch;
+    private TextView pageModeHint;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -107,6 +111,18 @@ public class MainActivity extends Activity {
         tabCreate = findViewById(R.id.tab_create);
         tabAccounts = findViewById(R.id.tab_accounts);
         engineView = findViewById(R.id.engine_view);
+        pageSwitch = findViewById(R.id.page_switch);
+        pageModeHint = findViewById(R.id.page_mode_hint);
+
+        RadioGroup modeGroup = findViewById(R.id.mode_group);
+        modeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            boolean facebook = checkedId == R.id.mode_facebook;
+            pageSwitch.setVisibility(facebook ? View.VISIBLE : View.GONE);
+            pageModeHint.setVisibility(facebook ? View.VISIBLE : View.GONE);
+            if (!facebook) {
+                pageSwitch.setChecked(false);
+            }
+        });
 
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
         countField.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -343,6 +359,7 @@ public class MainActivity extends Activity {
         }
         final String platform = ((android.widget.RadioButton) findViewById(R.id.mode_instagram))
                 .isChecked() ? "instagram" : "facebook";
+        final boolean createPage = platform.equals("facebook") && pageSwitch.isChecked();
         final String password = passwordField.getText().toString().trim();
         AppBridge.clearStop();
         AppBridge.setRunning(true);
@@ -364,7 +381,7 @@ public class MainActivity extends Activity {
                 ensurePython(getApplicationContext());
                 Python.getInstance()
                         .getModule("chand_android")
-                        .callAttr("run", count, password, platform);
+                        .callAttr("run", count, password, platform, createPage);
             } catch (Throwable error) {
                 String trace = Log.getStackTraceString(error);
                 AppBridge.log("\n[!] java: " + trace + "\n");
@@ -456,6 +473,10 @@ public class MainActivity extends Activity {
                 ? "https://www.instagram.com/"
                 : "https://www.facebook.com/profile.php?id=" + uid;
         String url = record.optString("url", fallbackUrl);
+        String pageLink = record.optString("page link", "");
+        if (!pageLink.isEmpty()) {
+            url = url + "\npage: " + record.optString("page name", "") + "\n" + pageLink;
+        }
         uidLine.setText(uid);
         urlLine.setText(url);
         passLine.setText(record.optString("fb pass", record.optString("ig pass", "")));
@@ -514,7 +535,8 @@ public class MainActivity extends Activity {
 
     private String workbookPaths() {
         return "facebook: " + AppBridge.facebookWorkbookPath()
-                + "\ninstagram: " + AppBridge.instagramWorkbookPath();
+                + "\ninstagram: " + AppBridge.instagramWorkbookPath()
+                + "\npage cookies: " + AppBridge.facebookCookieWorkbookPath();
     }
 
     private void copyToClipboard(String label, String text) {
