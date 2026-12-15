@@ -126,8 +126,8 @@ Settings live in `chand_config.json` in the output folder and can be edited from
 | `xlsx_path_instagram` | `exports/instagram_accounts.xlsx` | Instagram workbook path relative to the output folder |
 | `twofa_enroll` | `false` | enroll the authenticator app per account and save the key only after Facebook confirms it |
 | `captcha` | `auto` | `auto` = solve the checkpoint captcha when `captcha_key` is set |
-| `captcha_provider` | `2captcha` | solver service: `2captcha`, `tigercaptcha` or `achicaptcha` |
-| `captcha_key` | empty | api key for the captcha solver |
+| `captcha_provider` | `2captcha` | solver service: `2captcha`, `tigercaptcha`, `achicaptcha` or `local` (ddddocr) |
+| `captcha_key` | empty | api key for the captcha solver; without it the tool tries local `ddddocr` |
 | `captcha_base` | empty | override the solver base url |
 
 Menu: `1` facebook maker, `2` instagram maker, `3` accounts, `4` settings (includes instances), `5` test inbox, `6` tools (xlsx view/merge, 2FA code, SMS).
@@ -147,7 +147,9 @@ Flags: `-n/--count`, `--password`, `--mail`, `--show`, `--otp-timeout`, `--confi
 
 ### 2FA and the checkpoint
 
-Facebook gates security settings on fresh accounts behind a checkpoint with an image captcha. The tool detects that page, grabs the captcha image from the live session, sends it to the configured solver (`2captcha`, `tigercaptcha` or `achicaptcha`), types the answer back into the same session, and then enables the authenticator app through the accounts-center GraphQL mutations (`generate TOTP key` then `enable TOTP` with a code computed against the server clock). The key is written to the workbook only when Facebook accepts the code and reports the app enabled. Accounts that never got a key can be retried later with `--2fa-retry` (for example after the checkpoint clears or after adding a `captcha_key`).
+Facebook gates security settings on fresh accounts behind a checkpoint with an image captcha. The tool detects that page, grabs the captcha image from the live session, sends it to the configured solver (`2captcha`, `tigercaptcha`, `achicaptcha` or local `ddddocr`), types the answer back into the same session, and then enables the authenticator app through the accounts-center GraphQL mutations (`generate TOTP key` then `enable TOTP` with a code computed against the server clock). The key is written to the workbook only when Facebook accepts the code and reports the app enabled. Accounts that never got a key can be retried later with `--2fa-retry` (for example after the checkpoint clears or after adding a `captcha_key`).
+
+Local OCR uses [ddddocr](https://github.com/sml2h3/ddddocr) (`pip install ddddocr`, MIT, ONNX model, 64-bit hosts only). It reads text captchas offline with no api key; the paid services are more reliable on Facebook's distorted images. On 32-bit Android, `onnxruntime` is not available, so use an api solver there.
 
 ### Standalone
 

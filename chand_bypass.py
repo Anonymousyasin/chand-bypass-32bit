@@ -2337,7 +2337,8 @@ def complete_confirmation(wd, mailbox, otp_timeout=240, interactive=True):
 
 
 # ------------------------------------------------------------------ captcha
-CAPTCHA_PROVIDERS = ("2captcha", "tigercaptcha", "achicaptcha")
+CAPTCHA_PROVIDERS = ("2captcha", "tigercaptcha", "achicaptcha", "local")
+_LOCAL_OCR = None
 
 
 def _json_request(url, payload, timeout=40):
@@ -2372,12 +2373,38 @@ def _captcha_image(image):
     return text.split(",", 1)[1] if text.startswith("data:") else text
 
 
+def local_captcha_ocr(image):
+    """Read a captcha offline with ddddocr when it is installed."""
+    global _LOCAL_OCR
+    try:
+        import ddddocr
+    except Exception:
+        return ""
+    try:
+        if _LOCAL_OCR is None:
+            _LOCAL_OCR = ddddocr.DdddOcr(show_ad=False)
+        data = base64.b64decode(_captcha_image(image).encode("ascii", "ignore"))
+        return str(_LOCAL_OCR.classification(data) or "").strip()
+    except Exception as exc:
+        log(f"[!] captcha: local ocr {type(exc).__name__}: {str(exc)[:100]}")
+        return ""
+
+
 def solve_captcha(image, cfg=None):
-    """Solve one captcha image through the configured paid service."""
+    """Solve one captcha image through the configured service or local ocr."""
     cfg = cfg or load_config()
     key = str(cfg.get("captcha_key") or "").strip()
     provider = str(cfg.get("captcha_provider") or "2captcha").strip().lower()
+    if provider == "local":
+        answer = local_captcha_ocr(image)
+        if not answer:
+            log("[!] captcha: local ocr unavailable or empty (pip install ddddocr)")
+        return answer
     if not key:
+        answer = local_captcha_ocr(image)
+        if answer:
+            log("[*] captcha: solved offline with ddddocr")
+            return answer
         log("[!] captcha: no captcha_key configured")
         return ""
     body = _captcha_image(image)
@@ -4547,7 +4574,7 @@ def cli_main(argv=None):
                         help="finish 2fa for saved facebook accounts that have no key yet")
     parser.add_argument("--captcha-key", default="", help="api key for the captcha solver")
     parser.add_argument("--captcha-provider", default="",
-                        choices=["", "2captcha", "tigercaptcha", "achicaptcha"],
+                        choices=["", "2captcha", "tigercaptcha", "achicaptcha", "local"],
                         help="captcha solver service")
     parser.add_argument("--instances", type=int, default=0,
                         help="parallel lanes, 1-6 (0 = use config)")
