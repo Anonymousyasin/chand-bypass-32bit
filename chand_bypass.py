@@ -2060,45 +2060,43 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         fresh_browser()
         phase("session ready")
         log("[*] cleared old facebook cookies")
-        for attempt in range(1, 4):
+        log(f"[*] opening {REG_URL}")
+        try:
+            wd.nav(REG_URL)
+        except Exception as exc:
+            log(f"[!] nav error: {type(exc).__name__}: {str(exc)[:160]}")
+            if session_dead(exc):
+                fresh_browser()
+                wd.nav(REG_URL)
+        deadline = time.time() + 180
+        next_note = 0.0
+        while time.time() < deadline:
             if not wd.alive():
                 log("[*] browser session dead, rebuilding")
                 fresh_browser()
-            log(f"[*] opening {REG_URL} (try {attempt}/3)")
-            try:
                 wd.nav(REG_URL)
-            except Exception as exc:
-                log(f"[!] nav error: {type(exc).__name__}: {str(exc)[:160]}")
-                if session_dead(exc):
-                    try:
-                        fresh_browser()
-                        wd.nav(REG_URL)
-                    except Exception as exc2:
-                        log(f"[!] nav retry failed: {type(exc2).__name__}: {str(exc2)[:160]}")
             try:
-                if wd.find('input[autocomplete="given-name"]', timeout=50):
+                if wd.find('input[autocomplete="given-name"]', timeout=5):
                     form_ready = True
                     phase("form ready")
                     break
             except Exception as exc:
                 log(f"[!] wait error: {str(exc)[:160]}")
-                try:
-                    fresh_browser()
-                    wd.nav(REG_URL)
-                except Exception:
-                    pass
-            url = wd.url()
-            body = read_body(wd)
-            state = wd.ready_state()
-            log(f"[!] form not rendered url={url[:90]} state={state[:100]} body={body[:120]!r}")
-            if "chrome-error" in url or "chrome-error" in state:
-                log("[!] chromium error page - page never loaded (flags/binary issue)")
-            if "login" in url.lower() or "checkpoint" in url.lower():
-                try:
-                    wd._req("DELETE", wd._s("/cookie"), timeout=10)
-                except Exception:
-                    pass
-            time.sleep(1.5)
+            now = time.time()
+            if now >= next_note:
+                next_note = now + 10
+                url = wd.url()
+                state = wd.ready_state()
+                body = read_body(wd)
+                log(f"[*] waiting for form url={url[:70]} state={state[:80]} body={len(body)} chars")
+                if "chrome-error" in url or "chrome-error" in state:
+                    log("[!] chromium error page - page never loaded (flags/binary issue)")
+                if "login" in url.lower() or "checkpoint" in url.lower():
+                    try:
+                        wd._req("DELETE", wd._s("/cookie"), timeout=10)
+                    except Exception:
+                        pass
+            time.sleep(1.0)
         if not form_ready:
             raise RuntimeError("registration form never rendered")
         fill_form(wd, first, last, mailbox.email, password, sex, dob)
