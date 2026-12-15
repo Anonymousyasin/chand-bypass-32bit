@@ -2330,6 +2330,164 @@ def complete_confirmation(wd, mailbox, otp_timeout=240, interactive=True):
     raise RuntimeError("no confirmation code available")
 
 
+TWOFA_URLS = (
+    "https://www.facebook.com/settings/?tab=security",
+    "https://m.facebook.com/settings/security/",
+)
+
+TWOFA_VIS_JS = r"""
+const vis = (el) => {
+  if (!el) return false;
+  const box = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+};
+const attr = (el, n) => el.getAttribute(n) || '';
+"""
+
+TWOFA_PROBE_JS = TWOFA_VIS_JS + r"""
+const text = document.body ? document.body.innerText : '';
+const html = document.documentElement.innerHTML;
+const m = html.match(/secret=([A-Z2-7]{16,})/i)
+  || html.match(/otpauth:\/\/[^"'<>\\ ]+/i);
+let secret = '';
+if (m) {
+  const raw = String(m[1] || m[0] || '');
+  secret = ((raw.match(/secret=([A-Z2-7]+)/i) || [null, raw])[1] || '').toUpperCase();
+}
+if (!secret) {
+  const shown = text.match(/\b([A-Z2-7]{4}(?:\s+[A-Z2-7]{4}){3,9})\b/);
+  if (shown) secret = shown[1].replace(/\s+/g, '');
+}
+const inputs = Array.from(document.querySelectorAll('input, textarea')).filter(vis).map((el) => ({
+  type: (attr(el, 'type') || 'text').toLowerCase(), name: attr(el, 'name'), id: el.id,
+  aria: attr(el, 'aria-label'), placeholder: attr(el, 'placeholder'), value: el.value || ''
+}));
+const buttons = Array.from(document.querySelectorAll('button, [role=button], a[role=button]'))
+  .filter(vis).map((el) => (el.innerText || '').trim()).filter(Boolean).slice(0, 30);
+return JSON.stringify({
+  url: location.href,
+  text: text.slice(0, 1400),
+  secret: secret.replace(/=+$/, ''),
+  inputs,
+  buttons,
+  success: /two-factor authentication (is|was) (on|turned on)|turned on two-factor|2fa is on|authentication app is (now )?(on|enabled)|recovery codes/i.test(text)
+});
+"""
+
+TWOFA_CLICK_JS = TWOFA_VIS_JS + r"""
+const want = new RegExp(String(arguments[0] || ''), 'i');
+const items = Array.from(document.querySelectorAll('button, [role=button], a, [role=link], div, span'))
+  .filter(vis).filter((el) => (el.innerText || '').trim().length < 90);
+const hit = items.find((el) => want.test((el.innerText || '').trim()));
+if (!hit) return '';
+hit.scrollIntoView({ block: 'center' });
+hit.click();
+return (hit.innerText || '').trim();
+"""
+
+TWOFA_FILL_JS = TWOFA_VIS_JS + r"""
+const value = String(arguments[0] || '');
+const inputs = Array.from(document.querySelectorAll('input')).filter(vis)
+  .filter((el) => !el.disabled && !/hidden|checkbox|radio|submit|button/i.test(attr(el, 'type') || 'text'));
+const field = inputs.find((el) => /code|otp|two|auth|digit|number|tel|pin/i.test(
+  [attr(el, 'name'), el.id, attr(el, 'aria-label'), attr(el, 'placeholder'), attr(el, 'autocomplete'), attr(el, 'inputmode')].join(' ')))
+  || inputs.find((el) => (attr(el, 'type') || 'text') === 'text') || inputs[0];
+if (!field) return JSON.stringify({ ok: false, reason: 'no-input' });
+field.focus();
+const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+if (desc && desc.set) desc.set.call(field, value); else field.value = value;
+field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+field.dispatchEvent(new Event('change', { bubbles: true }));
+const buttons = Array.from(document.querySelectorAll('button, [role=button], input[type=submit]'))
+  .filter(vis).filter((el) => !el.disabled);
+const hit = buttons.find((el) => /^(next|continue|confirm|done|submit|enable|turn on|finish|save)$/i.test(
+  (el.innerText || el.value || '').trim()))
+  || buttons.find((el) => /next|continue|confirm|done|enable|finish/i.test((el.innerText || el.value || '')));
+if (hit) { hit.click(); return JSON.stringify({ ok: true, button: (hit.innerText || '').trim(), field: field.name || field.id }); }
+return JSON.stringify({ ok: true, button: '', field: field.name || field.id });
+"""
+
+
+def enroll_twofa(wd, password=""):
+    """Turn on the authenticator app for real; return the secret only once FB confirms it."""
+    log("[*] 2fa: enrolling the authenticator app")
+    try:
+        wd.nav(TWOFA_URLS[0])
+    except Exception as exc:
+        log(f"[!] 2fa: nav failed {type(exc).__name__}: {str(exc)[:120]}")
+    clicked_setup = False
+    secret = ""
+    submitted_at = 0.0
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        try:
+            raw = wd.execute(TWOFA_PROBE_JS)
+            state = json.loads(raw) if raw else {}
+        except Exception:
+            state = {}
+        url = str(state.get("url") or "")
+        text = str(state.get("text") or "")
+        if "checkpoint" in url.lower():
+            log(f"[!] 2fa: checkpoint while opening settings ({url[:90]})")
+            log("[!] 2fa: facebook restricts security settings on fresh accounts")
+            return ""
+        log(f"[*] 2fa: page {url[:90]} · {text[:120]!r} · "
+            f"buttons {str(state.get('buttons'))[:160]}")
+        if state.get("success") and secret:
+            log("[+] 2fa: authenticator app enabled")
+            return secret
+        found = str(state.get("secret") or "")
+        if found and len(found) >= 16:
+            secret = found
+            log(f"[*] 2fa: setup key found ({len(secret)} chars)")
+        inputs = state.get("inputs") or []
+        has_password = any(str(item.get("type")) == "password" for item in inputs)
+        if has_password and password:
+            try:
+                wd.execute(TWOFA_FILL_JS, [password])
+            except Exception:
+                pass
+            time.sleep(2)
+            continue
+        if secret and not inputs:
+            for label in ("can't scan", "cannot scan", "setup key", "enter key", "manual"):
+                try:
+                    hit = wd.execute(TWOFA_CLICK_JS, [label])
+                except Exception:
+                    hit = ""
+                if hit:
+                    log(f"[*] 2fa: revealed key via {str(hit)[:60]!r}")
+                    break
+        if not secret:
+            for label in ("authentication app", "set up", "add", "turn on", "two-factor"):
+                try:
+                    hit = wd.execute(TWOFA_CLICK_JS, [label])
+                except Exception:
+                    hit = ""
+                if hit:
+                    log(f"[*] 2fa: clicked {str(hit)[:60]!r}")
+                    clicked_setup = True
+                    break
+            if clicked_setup:
+                time.sleep(2)
+                continue
+        if secret and inputs and time.time() - submitted_at > 12:
+            code = totp(secret)
+            try:
+                filled = json.loads(wd.execute(TWOFA_FILL_JS, [code]) or "{}")
+            except Exception as exc:
+                filled = {}
+                log(f"[!] 2fa: fill failed {type(exc).__name__}: {str(exc)[:100]}")
+            log(f"[*] 2fa: submitted code {code} -> {str(filled)[:120]}")
+            submitted_at = time.time()
+            time.sleep(3)
+            continue
+        time.sleep(1.5)
+    log("[!] 2fa: enrollment did not complete")
+    return ""
+
+
 ERROR_SIGNS = (
     "couldn't create your account",
     "couldn’t create your account",
@@ -2359,7 +2517,7 @@ def page_error(body):
 
 
 def register_account(mailbox, password, first, last, sex, dob, interactive=True, otp_timeout=240,
-                     confirm_mode="landed", engine="auto", lane="fb0"):
+                     confirm_mode="landed", engine="auto", lane="fb0", twofa_enroll=False):
     proc = handle = wd = None
     uid = ""
     temp_profile = ""
@@ -2370,7 +2528,13 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         log(f"[*] {label} {time.time() - t0:.1f}s")
 
     def finish(uid_value, status_value, cookie_map):
-        return uid_value, status_value, cookie_map
+        twofa_secret = ""
+        if twofa_enroll and uid_value and status_value == "confirmed":
+            try:
+                twofa_secret = enroll_twofa(wd, password)
+            except Exception as exc:
+                log(f"[!] 2fa: {type(exc).__name__}: {str(exc)[:140]}")
+        return uid_value, status_value, cookie_map, twofa_secret
 
     try:
         log(f"[*] engine {engine}")
@@ -3144,7 +3308,7 @@ def show_account(record):
 
 
 def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
-                 platform="facebook", username=""):
+                 platform="facebook", username="", twofa_secret=""):
     cfg = cfg or {}
     if isinstance(cookies, dict):
         cookie_list = [
@@ -3174,10 +3338,11 @@ def save_account(mailbox, password, first, last, uid, status, cookies, cfg=None,
     if username:
         record["username"] = username
     if uid:
-        if platform == "facebook" and cfg.get("twofa_enroll"):
-            secret = generate_secret()
-            record["2fa key"] = secret
-            record["2fa code"] = totp(secret)
+        if platform == "facebook" and cfg.get("twofa_enroll") and twofa_secret:
+            record["2fa key"] = twofa_secret
+            record["2fa code"] = totp(twofa_secret)
+        elif platform == "facebook" and cfg.get("twofa_enroll"):
+            log("[!] 2fa: not enabled on facebook, no key saved")
         if cfg.get("xlsx", True):
             target = asset_path(platform_xlsx_path(cfg, platform))
             try:
@@ -3411,6 +3576,7 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
         uid = ""
         status = "failed"
         cookies = {}
+        twofa_secret = ""
         for try_index in range(retries):
             if made >= target or attempts >= cap:
                 break
@@ -3424,12 +3590,13 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
             if try_index:
                 log(f"  {paint('retry', Palette.SAND)} clean session, same inbox")
             try:
-                uid, status, cookies = register_account(
+                uid, status, cookies, twofa_secret = register_account(
                     box, password, first, last, sex, dob,
                     interactive=sys.stdin.isatty(),
                     otp_timeout=int(cfg.get("otp_timeout", 240)),
                     confirm_mode=cfg.get("confirm_mode", "landed"),
                     engine=cfg.get("engine", "auto"), lane=lane,
+                    twofa_enroll=bool(cfg.get("twofa_enroll")),
                 )
             except KeyboardInterrupt:
                 log(f"\n  {paint('interrupted', Palette.MUTED)}")
@@ -3442,7 +3609,8 @@ def quick_create(cfg, target, shared_password="", lane="fb0"):
                     f"{paint(type(exc).__name__ + ': ' + str(exc), Palette.MUTED)}")
             if uid:
                 break
-        status = save_account(box, password, first, last, uid, status, cookies, cfg)
+        status = save_account(box, password, first, last, uid, status, cookies, cfg,
+                              twofa_secret=twofa_secret)
         if uid:
             made += 1
             if status == "confirmed":
@@ -4061,13 +4229,15 @@ def cli_main(argv=None):
             first, last, sex, dob = pick_identity()
             password = args.password or random_password()
             log(f"[*] name {first} {last}  password {password}")
-            uid, status, cookies = register_account(
+            uid, status, cookies, twofa_secret = register_account(
                 mailbox, password, first, last, sex, dob,
                 interactive=sys.stdin.isatty(), otp_timeout=args.otp_timeout,
                 confirm_mode=cfg.get("confirm_mode", "landed"),
                 engine=cfg.get("engine", "auto"),
+                twofa_enroll=bool(cfg.get("twofa_enroll")),
             )
-            status = save_account(mailbox, password, first, last, uid, status, cookies, cfg)
+            status = save_account(mailbox, password, first, last, uid, status, cookies, cfg,
+                                  twofa_secret=twofa_secret)
             if uid:
                 made += 1
             else:
