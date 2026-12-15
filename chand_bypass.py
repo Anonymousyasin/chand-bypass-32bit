@@ -2140,43 +2140,195 @@ def dump_confirm(wd, reason=""):
         log(f"[!] confirm debug failed: {exc}")
 
 
+CONFIRM_FIELDS_JS = r"""
+const vis = (el) => {
+  if (!el) return false;
+  const box = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+};
+const attr = (el, name) => el.getAttribute(name) || '';
+const inputs = Array.from(document.querySelectorAll('input, textarea')).filter(vis).map((el) => ({
+  type: (attr(el, 'type') || 'text').toLowerCase(),
+  name: attr(el, 'name'),
+  id: el.id || '',
+  placeholder: attr(el, 'placeholder'),
+  aria: attr(el, 'aria-label'),
+  autocomplete: attr(el, 'autocomplete'),
+  inputmode: attr(el, 'inputmode'),
+  maxlength: attr(el, 'maxlength'),
+  value: el.value || '',
+  disabled: !!el.disabled
+}));
+const buttons = Array.from(document.querySelectorAll('button, [role=button], input[type=submit]'))
+  .filter(vis).map((el) => ({
+    tag: el.tagName.toLowerCase(),
+    type: attr(el, 'type'),
+    text: (el.innerText || el.value || '').trim().slice(0, 80),
+    aria: attr(el, 'aria-label'),
+    disabled: !!el.disabled
+  }));
+return JSON.stringify({ inputs, buttons });
+"""
+
+CONFIRM_FILL_JS = r"""
+const value = String(arguments[0] || '');
+const vis = (el) => {
+  if (!el) return false;
+  const box = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+};
+const attr = (el, name) => (el.getAttribute(name) || '');
+const all = Array.from(document.querySelectorAll('input, textarea')).filter(vis)
+  .filter((el) => !el.disabled && !el.readOnly && !/hidden|submit|button|checkbox|radio|file|search/i.test(attr(el, 'type') || 'text'));
+const meta = (el) => [el.name, el.id, attr(el, 'placeholder'), attr(el, 'aria-label'), attr(el, 'autocomplete'), attr(el, 'inputmode')].join(' ').toLowerCase();
+const bad = /email|password|passwd|phone|mobile|first|last|given|family|name|search|login|birth|year|month|day/;
+const score = (el) => {
+  const m = meta(el);
+  let s = 0;
+  if (/one-time-code|otp/.test(m)) s += 12;
+  if (/code|pin|verification|security/.test(m)) s += 10;
+  if (/numeric|tel|number/.test(m + ' ' + (attr(el, 'type') || ''))) s += 5;
+  if (parseInt(attr(el, 'maxlength') || '0', 10) >= 4) s += 3;
+  if (bad.test(m)) s -= 8;
+  if (attr(el, 'type') === 'text' && s === 0) s += 1;
+  return s;
+};
+const candidates = all.map((el) => ({ el, s: score(el) })).sort((a, b) => b.s - a.s);
+if (!candidates.length) return JSON.stringify({ ok: false, reason: 'no-input' });
+const field = candidates[0].el;
+const setNative = (el, val) => {
+  el.focus();
+  const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+  const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+  if (desc && desc.set) desc.set.call(el, val); else el.value = val;
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: val }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  try { el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: val.slice(-1) })); } catch (e) {}
+};
+const singleDigit = candidates.filter((c) => attr(c.el, 'maxlength') === '1' && c.s > 0);
+if (singleDigit.length >= 4 && singleDigit.length <= 8) {
+  const boxes = singleDigit.map((c) => c.el);
+  for (let i = 0; i < boxes.length && i < value.length; i++) setNative(boxes[i], value[i]);
+  return JSON.stringify({ ok: true, mode: 'split', length: boxes.length,
+    value: boxes.map((b) => b.value).join('') });
+}
+setNative(field, value);
+return JSON.stringify({ ok: true, mode: 'single', field: { name: field.name, id: field.id,
+  placeholder: attr(field, 'placeholder'), aria: attr(field, 'aria-label'), type: attr(field, 'type'),
+  maxlength: attr(field, 'maxlength') }, value: field.value });
+"""
+
+CONFIRM_CLICK_JS = r"""
+const vis = (el) => {
+  if (!el) return false;
+  const box = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+};
+const controls = Array.from(document.querySelectorAll('button, [role=button], input[type=submit]'))
+  .filter(vis).filter((el) => !el.disabled);
+const label = (el) => ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').trim();
+const order = ['confirm', 'continue', 'verify', 'next', 'submit', 'done', 'send'];
+let hit = null;
+for (const want of order) {
+  hit = controls.find((el) => {
+    const text = label(el).toLowerCase();
+    if (!text || /back|change|cancel|remove|delete|logout|log out|create new|not now|resend/i.test(text)) return false;
+    return text === want || text.split(/\s+/).includes(want);
+  });
+  if (hit) break;
+}
+if (!hit) {
+  hit = controls.find((el) => {
+    const text = label(el).toLowerCase();
+    return /continue|confirm|verify|submit/.test(text) && !/back|change|cancel/i.test(text);
+  });
+}
+if (!hit) return JSON.stringify({ ok: false, reason: 'no-button' });
+hit.focus();
+hit.click();
+return JSON.stringify({ ok: true, button: label(hit).slice(0, 80) });
+"""
+
+
 def fill_code(wd, code):
-    selector, element = wd.find_visible(CODE_FIELDS, timeout=20)
-    if not selector:
-        for fallback in ('input[type="text"]', 'input:not([type])'):
-            for candidate in wd.find_all(fallback, timeout=5):
-                if wd.displayed(candidate):
-                    selector, element = fallback, candidate
-                    break
-            if selector:
-                break
-    if not selector:
-        dump_confirm(wd, "code input missing")
-        raise RuntimeError("code input not found")
-    log(f"[*] code field {selector}")
-    wd.click_visible(selector, timeout=10)
-    time.sleep(0.4)
-    wd.send_visible(selector, code)
-    time.sleep(0.8)
-    typed = wd.value_of(element)
-    if not typed or len(re.sub(r"\D", "", typed)) < 4:
-        log("[!] field still empty, typing digits by key events")
-        wd.press(list(code))
-        time.sleep(0.8)
-        typed = wd.value_of(element)
+    code = re.sub(r"\D", "", str(code or ""))
+    deadline = time.time() + 20
+    info = {}
+    filled = {}
+    while time.time() < deadline:
+        try:
+            raw = wd.execute(CONFIRM_FIELDS_JS)
+            info = json.loads(raw) if raw else {}
+        except Exception:
+            info = {}
+        if info.get("inputs"):
+            break
+        time.sleep(0.5)
+    log(f"[*] confirm inputs: {str(info.get('inputs'))[:600]}")
+    log(f"[*] confirm buttons: {str(info.get('buttons'))[:300]}")
+    try:
+        raw = wd.execute(CONFIRM_FILL_JS, [code])
+        filled = json.loads(raw) if raw else {}
+    except Exception as exc:
+        log(f"[!] confirm fill js failed: {type(exc).__name__}: {str(exc)[:120]}")
+    log(f"[*] confirm fill: {str(filled)[:240]}")
+    typed = str(filled.get("value") or "")
+    if not filled.get("ok") or len(re.sub(r"\D", "", typed)) < 4:
+        selector, element = wd.find_visible(CODE_FIELDS, timeout=10)
+        if selector:
+            log(f"[*] code field {selector}")
+            wd.click_visible(selector, timeout=10)
+            time.sleep(0.4)
+            wd.send_visible(selector, code)
+            time.sleep(0.8)
+            typed = wd.value_of(element) or ""
+        if len(re.sub(r"\D", "", typed)) < 4:
+            log("[!] field still empty, typing digits by key events")
+            wd.press(list(code))
+            time.sleep(0.8)
+            typed = typed or code
     if not typed:
         dump_confirm(wd, "code field did not take")
         raise RuntimeError("code field did not take")
+    clicked = {}
     try:
-        wd.click(CODE_CONTINUE_XPATH, using="xpath", timeout=8)
-    except Exception:
-        pass
-    time.sleep(1.2)
-    if on_confirm_page(wd):
+        raw = wd.execute(CONFIRM_CLICK_JS)
+        clicked = json.loads(raw) if raw else {}
+    except Exception as exc:
+        log(f"[!] confirm click js failed: {type(exc).__name__}: {str(exc)[:120]}")
+    log(f"[*] confirm click: {str(clicked)[:160]}")
+    if not clicked.get("ok"):
         try:
-            wd.press([ENTER])
+            wd.click(CODE_CONTINUE_XPATH, using="xpath", timeout=8)
         except Exception:
-            pass
+            try:
+                wd.press([ENTER])
+            except Exception:
+                pass
+    time.sleep(1.5)
+    if on_confirm_page(wd):
+        # react may not have registered the synthetic fill; retype with real
+        # key events and click the visible Continue once more
+        selector, element = wd.find_visible(CODE_FIELDS, timeout=6)
+        if selector:
+            try:
+                wd.execute(
+                    "const el=document.querySelector(arguments[0]); if(!el) return false;"
+                    " el.focus();"
+                    " Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value')"
+                    ".set.call(el,'');"
+                    " el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward'}));"
+                    " return true;", [selector])
+                wd.send_visible(selector, code)
+                time.sleep(0.8)
+                wd.click_visible(
+                    "//*[self::button or @role='button'][contains(translate(normalize-space(.),"
+                    + LOWER + "),'continue')]", using="xpath", timeout=8)
+            except Exception as exc:
+                log(f"[!] confirm retype failed: {type(exc).__name__}: {str(exc)[:120]}")
         time.sleep(2)
     return True
 
@@ -2217,6 +2369,46 @@ def wait_code(mailbox, address, timeout=180):
     return ""
 
 
+def complete_confirmation(wd, mailbox, otp_timeout=240, interactive=True):
+    log("[*] confirmation page reached, waiting for the email code")
+    body = wd.body()
+    if "confirmation code" not in body.lower() and "confirm your account" not in body.lower():
+        log("[!] unexpected confirmation page")
+    first_wait = min(45, otp_timeout)
+    code = wait_code(mailbox, mailbox.email, timeout=first_wait)
+    if not code:
+        if request_new_code(wd):
+            code = wait_code(mailbox, mailbox.email,
+                             timeout=max(60, otp_timeout - first_wait))
+    if not code and interactive:
+        code = manual_code(mailbox.email)
+    if code:
+        fill_code(wd, code)
+        for _ in range(35):
+            cookies = wd.cookie_dict()
+            if cookies.get("c_user") and not on_confirm_page(wd):
+                uid = cookies["c_user"]
+                log(f"[+] uid {uid} confirmed")
+                return uid, "confirmed"
+            time.sleep(0.5)
+        cookies = wd.cookie_dict()
+        body = wd.body()
+        if "incorrect" in body.lower() or "wrong" in body.lower():
+            log("[!] code rejected")
+        if cookies.get("c_user"):
+            uid = cookies["c_user"]
+            log(f"[!] still on confirmation page url={wd.url()[:90]} body={body[:220]!r} "
+                f"saving uid {uid} as unconfirmed")
+            return uid, "unconfirmed"
+        raise RuntimeError(f"confirmation did not complete url={wd.url()[:80]} body={body[:160]!r}")
+    cookies = wd.cookie_dict()
+    if cookies.get("c_user"):
+        uid = cookies["c_user"]
+        log(f"[!] no code, saving uid {uid} as unconfirmed")
+        return uid, "unconfirmed"
+    raise RuntimeError("no confirmation code available")
+
+
 ERROR_SIGNS = (
     "couldn't create your account",
     "couldn’t create your account",
@@ -2224,6 +2416,7 @@ ERROR_SIGNS = (
     "email address may be invalid",
     "email address is invalid",
     "something went wrong",
+    "an error occurred during your registration",
     "please try again later",
     "we limit how often",
     "too many attempts",
@@ -2404,7 +2597,7 @@ def page_link_from_state(state):
     return ""
 
 
-def create_page(wd, page_name, category="Digital creator"):
+def create_page(wd, page_name, category="Digital creator", confirm_callback=None):
     name = str(page_name or "").strip()
     if not name:
         return "", ""
@@ -2417,6 +2610,13 @@ def create_page(wd, page_name, category="Digital creator"):
         except Exception as exc:
             log(f"[!] page: nav failed {type(exc).__name__}: {str(exc)[:120]}")
             continue
+        try:
+            if on_confirm_page(wd) and confirm_callback:
+                log("[*] page: email confirmation required first")
+                if confirm_callback():
+                    wd.nav(source)
+        except Exception as exc:
+            log(f"[!] page: confirm step failed {type(exc).__name__}: {str(exc)[:120]}")
         filled = False
         deadline = time.time() + 40
         while time.time() < deadline:
@@ -2500,8 +2700,20 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         made_name = ""
         if create_page_mode and uid_value and status_value in ("created", "confirmed", "unconfirmed"):
             log("[*] page mode: creating a page for this account")
+
+            def ensure_confirmed():
+                try:
+                    new_uid, new_status = complete_confirmation(
+                        wd, mailbox, otp_timeout, interactive)
+                    if new_uid and new_status == "confirmed":
+                        return True
+                except Exception as exc:
+                    log(f"[!] page: confirm failed {type(exc).__name__}: {str(exc)[:160]}")
+                return bool(wd.cookie_dict().get("c_user") and not on_confirm_page(wd))
+
             try:
-                page_url, made_name = create_page(wd, page_name, page_category)
+                page_url, made_name = create_page(
+                    wd, page_name, page_category, confirm_callback=ensure_confirmed)
             except Exception as exc:
                 log(f"[!] page mode: {type(exc).__name__}: {str(exc)[:160]}")
                 page_url, made_name = "", ""
@@ -2622,7 +2834,8 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
             cookies = wd.cookie_dict()
             if cookies.get("c_user"):
                 url = wd.url().lower()
-                if "/reg" not in url and "/r.php" not in url:
+                if ("/reg" not in url and "/r.php" not in url
+                        and "confirmemail" not in url and not on_confirm_page(wd)):
                     uid = cookies["c_user"]
                     phase(f"uid {uid} landed")
                     return finish(uid, "created", cookies)
@@ -2633,56 +2846,24 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                     raise RuntimeError(f"signup rejected: {page_error(body)}")
                 if on_confirm_page(wd):
                     confirm_seen = True
-                    if not fast:
-                        break
+                    # even if c_user is already set, the account is gated behind
+                    # the email code until confirmed (page creation requires it)
+                    break
             time.sleep(0.5)
 
         cookies = wd.cookie_dict()
         url = wd.url().lower()
-        if cookies.get("c_user") and "/reg" not in url and "/r.php" not in url:
+        if (cookies.get("c_user") and "/reg" not in url and "/r.php" not in url
+                and "confirmemail" not in url and not on_confirm_page(wd)):
             uid = cookies["c_user"]
             log(f"[+] uid {uid} landed")
             return finish(uid, "created", cookies)
 
-        if fast and confirm_seen:
-            raise RuntimeError("no session after landing on confirmation page")
         if not confirm_seen and not on_confirm_page(wd):
             raise RuntimeError(f"signup did not advance (url={url[:80]})")
 
-        log("[*] confirmation page reached")
-        body = wd.body()
-        if "confirmation code" not in body.lower() and "confirm your account" not in body.lower():
-            log("[!] unexpected confirmation page")
-        code = wait_code(mailbox, mailbox.email, timeout=otp_timeout)
-        if not code:
-            if request_new_code(wd):
-                code = wait_code(mailbox, mailbox.email, timeout=max(120, otp_timeout // 2))
-        if not code and interactive:
-            code = manual_code(mailbox.email)
-        if code:
-            fill_code(wd, code)
-            for _ in range(35):
-                cookies = wd.cookie_dict()
-                if cookies.get("c_user") and not on_confirm_page(wd):
-                    uid = cookies["c_user"]
-                    log(f"[+] uid {uid} confirmed")
-                    return finish(uid, "confirmed", cookies)
-                time.sleep(0.5)
-            cookies = wd.cookie_dict()
-            body = wd.body()
-            if "incorrect" in body.lower() or "wrong" in body.lower():
-                log("[!] code rejected")
-            if cookies.get("c_user"):
-                uid = cookies["c_user"]
-                log(f"[!] still on confirmation page, saving uid {uid} as unconfirmed")
-                return finish(uid, "unconfirmed", cookies)
-            raise RuntimeError("confirmation did not complete")
-        cookies = wd.cookie_dict()
-        if cookies.get("c_user"):
-            uid = cookies["c_user"]
-            log(f"[!] no code, saving uid {uid} as unconfirmed")
-            return finish(uid, "unconfirmed", cookies)
-        raise RuntimeError("no confirmation code available")
+        uid, status = complete_confirmation(wd, mailbox, otp_timeout, interactive)
+        return finish(uid, status, wd.cookie_dict())
     except Exception as exc:
         log(f"[!] registration error: {type(exc).__name__}: {exc}")
         if wd and not ANDROID_EMBEDDED:

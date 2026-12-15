@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -49,6 +51,8 @@ public final class ChandBrowser {
 
     private static GeckoRuntime runtime;
     private static final Map<String, GeckoView> VIEWS = new ConcurrentHashMap<>();
+    private static volatile Activity hostActivity;
+    private static volatile ViewGroup laneHost;
     private static volatile WebExtension extension;
     private static volatile WebExtension.Port controlPort;
     private static volatile CountDownLatch controlLatch = new CountDownLatch(1);
@@ -148,8 +152,13 @@ public final class ChandBrowser {
 
     public static void attach(Activity activity, GeckoView facebookView) {
         final Context app = activity.getApplicationContext();
+        hostActivity = activity;
         if (facebookView != null) {
             VIEWS.put("fb0", facebookView);
+            ViewParent parent = facebookView.getParent();
+            if (parent instanceof ViewGroup) {
+                laneHost = (ViewGroup) parent;
+            }
         }
         MAIN.post(() -> {
             try {
@@ -289,10 +298,36 @@ public final class ChandBrowser {
         lane.crashed = false;
         lane.url = "about:blank";
         GeckoView view = VIEWS.get(lane.key);
+        if (view == null) {
+            view = createLaneViewOnMain(lane.key);
+        }
         if (view != null && view.getSession() != fresh) {
             view.setSession(fresh);
         }
         bindSessionToExtension(lane);
+    }
+
+    private static GeckoView createLaneViewOnMain(String key) {
+        GeckoView existing = VIEWS.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        Activity activity = hostActivity;
+        ViewGroup container = laneHost;
+        if (activity == null || container == null) {
+            return null;
+        }
+        try {
+            GeckoView view = new GeckoView(activity);
+            view.setLayoutParams(new ViewGroup.LayoutParams(8, 8));
+            view.setAlpha(0.01f);
+            VIEWS.put(key, view);
+            container.addView(view);
+            return view;
+        } catch (Throwable error) {
+            AppBridge.log("[!] lane view create failed (" + key + "): " + error + "\n");
+            return null;
+        }
     }
 
     private static void installExtension() {
