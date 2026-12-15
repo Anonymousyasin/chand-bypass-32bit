@@ -2070,6 +2070,7 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                 wd.nav(REG_URL)
         deadline = time.time() + 180
         next_note = 0.0
+        bounce_retries = 0
         while time.time() < deadline:
             if not wd.alive():
                 log("[*] browser session dead, rebuilding")
@@ -2096,6 +2097,13 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
                         wd._req("DELETE", wd._s("/cookie"), timeout=10)
                     except Exception:
                         pass
+                    if bounce_retries < 2:
+                        bounce_retries += 1
+                        log("[*] bounced to login/checkpoint, clearing cookies and reopening reg")
+                        try:
+                            wd.nav(REG_URL)
+                        except Exception:
+                            pass
             time.sleep(1.0)
         if not form_ready:
             raise RuntimeError("registration form never rendered")

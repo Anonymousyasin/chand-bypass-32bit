@@ -126,6 +126,23 @@ async function handleCommand(message) {
   }
 }
 
+/* Run lane scripts in the tab that asked for them. The per-session bridge
+ * content script sends {op:"lane_exec", code}; sender.tab is exactly that
+ * lane's tab, so concurrent lanes never execute in each other's pages. */
+browser.runtime.onMessage.addListener(function (message, sender) {
+  if (!message || message.op !== "lane_exec" || !message.code) {
+    return undefined;
+  }
+  const tabId = sender && sender.tab ? sender.tab.id : null;
+  const options = { code: message.code };
+  const pending = typeof tabId === "number"
+    ? browser.tabs.executeScript(tabId, options)
+    : browser.tabs.executeScript(options);
+  return Promise.resolve(pending).then(function (results) {
+    return Array.isArray(results) && results.length ? results[0] : null;
+  });
+});
+
 /* Drop images, fonts and media: the registration form is text + CSS and this
  * is the biggest page-load win on a phone connection. */
 try {
