@@ -164,6 +164,16 @@ The APK forces the fast path: `auto` mail pool, `landed`, workbooks on, 2FA on, 
 
 If a workbook path is broken (a file where a folder belongs, or a folder where the workbook belongs), the tool renames the stray entry aside and rebuilds the workbook. Duplicate uids are not appended twice. The standalone checker accepts either workbook: Facebook rows are checked against the uid, Instagram rows are checked with the saved session cookie, and dead or suspended rows are removed from the file.
 
+## Captcha dataset
+
+`tools/` has the pipeline for training your own facebook-captcha reader:
+
+- `tools/harvest_captcha.py` - loops the checkpoint and saves each fresh captcha image (default `/storage/emulated/0/captcha/`). About 15-20 per minute on one lane: `python tools/harvest_captcha.py -n 5000`
+- `tools/label_captcha.py` - labels the set with the configured solver key (`--manual` to type them yourself) into `captcha_labels.csv`
+- `tools/train_captcha.py` - trains a small CNN + BiLSTM + CTC model on the labels and saves `captcha_model.keras`
+
+The model is only as good as the labels, and facebook rotates the captcha style, so retrain from fresh harvests. On 32-bit Android inference needs `capsnap`-style pure python or an api solver; `ddddocr`/ONNX works on 64-bit hosts.
+
 ## Troubleshooting
 
 - **All files access denied**: the app shows its private output path; grant access from Settings > Apps > chand standalone > Permissions, then reopen the app.
