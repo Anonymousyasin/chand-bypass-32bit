@@ -2615,12 +2615,30 @@ def page_link_from_state(state):
     return ""
 
 
+PAGE_DEBUG_JS = PAGE_VIS_JS + r"""
+const attr = (el, n) => el.getAttribute(n) || '';
+return {
+  url: location.href,
+  title: document.title || '',
+  text: (document.body ? document.body.innerText : '').slice(0, 800),
+  inputs: Array.from(document.querySelectorAll('input, textarea, select')).filter(vis).map((el) => ({
+    tag: el.tagName.toLowerCase(), type: attr(el, 'type'), name: attr(el, 'name'), id: el.id,
+    aria: attr(el, 'aria-label'), placeholder: attr(el, 'placeholder')
+  })).slice(0, 20),
+  buttons: Array.from(document.querySelectorAll('button, [role=button], a[role=button]'))
+    .filter(vis).map((el) => (el.innerText || '').trim()).filter(Boolean).slice(0, 20)
+};
+"""
+
+
 def create_page(wd, page_name, category="Digital creator", confirm_callback=None):
     name = str(page_name or "").strip()
     if not name:
         return "", ""
     category = str(category or "Digital creator").strip() or "Digital creator"
-    sources = ("https://m.facebook.com/pages/create/", "https://www.facebook.com/pages/create")
+    sources = ("https://www.facebook.com/pages/create/",
+               "https://m.facebook.com/pages/create/",
+               "https://www.facebook.com/pages/creation/")
     for source in sources:
         try:
             log(f"[*] page: opening {source.split('//')[-1]}")
@@ -2635,6 +2653,17 @@ def create_page(wd, page_name, category="Digital creator", confirm_callback=None
                     wd.nav(source)
         except Exception as exc:
             log(f"[!] page: confirm step failed {type(exc).__name__}: {str(exc)[:120]}")
+        try:
+            dbg = wd.execute(PAGE_DEBUG_JS) or {}
+            log(f"[*] page: url {str(dbg.get('url'))[:110]}")
+            log(f"[*] page: text {str(dbg.get('text'))[:280]!r}")
+            log(f"[*] page: inputs {str(dbg.get('inputs'))[:400]}")
+            log(f"[*] page: buttons {str(dbg.get('buttons'))[:240]}")
+            if "checkpoint" in str(dbg.get("url", "")).lower():
+                log("[!] page: checkpoint - account restricted, skipping page")
+                continue
+        except Exception as exc:
+            log(f"[!] page: debug failed {type(exc).__name__}: {str(exc)[:120]}")
         filled = False
         deadline = time.time() + 40
         while time.time() < deadline:
@@ -2718,6 +2747,11 @@ def register_account(mailbox, password, first, last, sex, dob, interactive=True,
         made_name = ""
         if create_page_mode and uid_value and status_value in ("created", "confirmed", "unconfirmed"):
             log("[*] page mode: creating a page for this account")
+            try:
+                wd.nav("https://www.facebook.com/")
+                time.sleep(12)
+            except Exception:
+                pass
 
             def ensure_confirmed():
                 try:
