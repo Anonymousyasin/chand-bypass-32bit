@@ -134,13 +134,15 @@ browser.runtime.onMessage.addListener(function (message, sender) {
     return undefined;
   }
   const tabId = sender && sender.tab ? sender.tab.id : null;
-  const options = { code: message.code };
-  const pending = typeof tabId === "number"
-    ? browser.tabs.executeScript(tabId, options)
-    : browser.tabs.executeScript(options);
-  return Promise.resolve(pending).then(function (results) {
-    return Array.isArray(results) && results.length ? results[0] : null;
-  });
+  if (typeof tabId !== "number") {
+    /* Without the sender's tab there is no safe way to know which lane this
+     * belongs to; failing beats filling the wrong account. */
+    return Promise.reject(new Error("lane tab unknown"));
+  }
+  return Promise.resolve(browser.tabs.executeScript(tabId, { code: message.code }))
+    .then(function (results) {
+      return Array.isArray(results) && results.length ? results[0] : null;
+    });
 });
 
 /* Drop images, fonts and media: the registration form is text + CSS and this
